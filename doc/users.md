@@ -482,9 +482,9 @@ put your app's client secret in the configuration.
 
 New apps run in Spotify's Development Mode, which can't use some endpoints.
 ncspot keeps using the shared client ID for those, so these features keep
-working: the Web API fallback of `similar` (recommendations), an artist's
-top tracks and related artists, browse categories, and Spotify-owned playlists such as Discover
-Weekly. Development Mode apps are also limited to 5 users, and the app owner
+working: the Web API fallback of search and of `similar` (recommendations),
+an artist's top tracks and related artists, browse categories, and
+Spotify-owned playlists such as Discover Weekly. Development Mode apps are also limited to 5 users, and the app owner
 needs Premium.
 
 ### Internal API
