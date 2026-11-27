@@ -131,23 +131,34 @@ impl PlaylistView {
                 playlist
             }
         };
-        let rows = Arc::new(RwLock::new(sorted_rows(&library, &playlist)));
+        // An empty list until `show_tracks` builds the real one.
+        let rows = Arc::new(RwLock::new(Vec::new()));
         let list = ListView::new(rows.clone(), queue.clone(), library.clone());
-
-        Self {
+        let mut view = Self {
             playlist,
             rows,
             list,
             library,
             queue,
             seen_rev,
-        }
+        };
+        view.show_tracks();
+        view
     }
 
-    /// Rebuild the list from the playlist's tracks in the saved sort order.
+    /// Build the list from the playlist's tracks in the saved sort order. The one place the
+    /// list is built, so every list knows its container.
     fn show_tracks(&mut self) {
         self.rows = Arc::new(RwLock::new(sorted_rows(&self.library, &self.playlist)));
         self.list = ListView::new(self.rows.clone(), self.queue.clone(), self.library.clone());
+        self.set_container();
+    }
+
+    /// Give the list a copy of the shown playlist as its container, for the save and share
+    /// entries of its context menu. Called wherever the list or the playlist is replaced, so
+    /// the menu never names a stale copy.
+    fn set_container(&mut self) {
+        self.list.set_container(Some(self.playlist.clone()));
     }
 
     /// The playlist's name in the store: a rename (here or in the Playlists tab) or a sync
@@ -173,6 +184,7 @@ impl PlaylistView {
             return;
         }
         self.playlist = copy;
+        self.set_container();
         // In place: the list keeps its scroll position, selection and search.
         *self.rows.write() = sorted_rows(&self.library, &self.playlist);
         self.list.content_replaced();
@@ -406,6 +418,7 @@ mod tests {
     use crate::config::{CACHE_VERSION, Config};
     use crate::events::EventManager;
     use crate::spotify::Spotify;
+    use crate::ui::contextmenu::ContextMenu;
 
     /// A view of playlist "p" (owned by the user) holding the placeholder tracks `uris`, over
     /// a library with no worker running.
@@ -731,6 +744,143 @@ mod tests {
         assert_eq!(
             view.view_share_url().as_deref(),
             Some("https://open.spotify.com/user/other/playlist/p")
+        );
+    }
+
+    /// The context menu of a track row, with `container` as the playlist it sits in.
+    fn row_menu(
+        view: &PlaylistView,
+        container: Option<&Playlist>,
+    ) -> cursive::views::NamedView<ContextMenu> {
+        let row = crate::playlist_items::placeholder("spotify:track:4uLU6hMCjMI75M1A2tKUQC");
+        ContextMenu::new(&row, view.queue.clone(), view.library.clone(), container)
+    }
+
+    fn labels(view: &PlaylistView, container: Option<&Playlist>) -> Vec<String> {
+        row_menu(view, container).get_mut().labels_for_test()
+    }
+
+    const SAVE_MIX: &str = "Save playlist \"Mix\"";
+    #[cfg(feature = "share_clipboard")]
+    const SHARE_MIX: &str = "Share playlist \"Mix\"";
+
+    /// The share entry of playlist "Mix": there only with the `share_clipboard` feature.
+    fn share_mix() -> Vec<String> {
+        #[cfg(feature = "share_clipboard")]
+        return vec![SHARE_MIX.to_string()];
+        #[cfg(not(feature = "share_clipboard"))]
+        Vec::new()
+    }
+
+    #[test]
+    fn the_menu_offers_save_and_share_of_the_container() {
+        let (view, _library) = save_view_env("other");
+        let own = labels(&view, None);
+        assert!(!own.is_empty(), "the row has entries of its own");
+        let mut expected = own.clone();
+        expected.push(SAVE_MIX.to_string());
+        expected.extend(share_mix());
+        assert_eq!(labels(&view, Some(&view.playlist)), expected);
+    }
+
+    /// Puts the library in the state of one refusing check.
+    type Setup = fn(&PlaylistView, &Library);
+
+    #[test]
+    fn save_is_left_out_when_the_check_refuses() {
+        let cases: [(&str, Setup, SaveView); 4] = [
+            (
+                "other",
+                |_, l| *l.is_done.write() = false,
+                SaveView::Syncing,
+            ),
+            ("me", |_, _| {}, SaveView::Own),
+            ("other", |_, l| l.queue_pin("p", true), SaveView::Pending),
+            (
+                "other",
+                |v, l| *l.playlists.write() = vec![v.playlist.clone()],
+                SaveView::AlreadySaved,
+            ),
+        ];
+        for (owner, setup, refusal) in cases {
+            let (view, library) = save_view_env(owner);
+            setup(&view, &library);
+            assert_eq!(save_view_check(&library, &view.playlist), refusal);
+            let mut expected = labels(&view, None);
+            expected.extend(share_mix());
+            assert_eq!(labels(&view, Some(&view.playlist)), expected, "{refusal:?}");
+            assert!(
+                drain_jobs(&library).iter().all(|(_, follow)| !follow),
+                "{refusal:?}: no follow queued"
+            );
+        }
+    }
+
+    #[test]
+    fn there_are_no_container_entries_without_a_container() {
+        let (view, _library) = save_view_env("other");
+        let labels = labels(&view, None);
+        assert!(
+            !labels.iter().any(|l| l.contains("playlist \"")),
+            "{labels:?}"
+        );
+        // A plain list (search results, the queue) has none.
+        let plain = ListView::new(
+            Arc::new(RwLock::new(Vec::<Playable>::new())),
+            view.queue.clone(),
+            view.library.clone(),
+        );
+        assert!(plain.container_for_test().is_none());
+    }
+
+    #[test]
+    fn the_container_survives_a_sort() {
+        let (mut view, _library) = test_view(&["a", "b"]);
+        assert_eq!(
+            view.list.container_for_test().map(|p| &p.id),
+            Some(&"p".into())
+        );
+        let rows = view.rows.clone();
+        let result = press(
+            &mut view,
+            &Command::Sort(SortKey::Title, SortDirection::Descending),
+        );
+        assert!(matches!(result, Ok(CommandResult::Consumed(None))));
+        assert!(!Arc::ptr_eq(&rows, &view.rows), "a new list was built");
+        assert_eq!(
+            view.list.container_for_test().map(|p| &p.id),
+            Some(&"p".into())
+        );
+    }
+
+    #[test]
+    fn the_container_follows_a_rename_in_the_store() {
+        let (mut view, library) = test_view(&["a"]);
+        library.queue_rename("p", "renamed");
+        view.refresh_from_store();
+        assert_eq!(
+            view.list.container_for_test().map(|p| p.name.as_str()),
+            Some("renamed")
+        );
+    }
+
+    #[test]
+    fn the_save_entry_carries_the_save_view_command() {
+        let (view, library) = save_view_env("other");
+        let mut menu = row_menu(&view, Some(&view.playlist));
+        assert!(matches!(
+            menu.get_mut().command_for_test(SAVE_MIX),
+            Some(Command::SaveView)
+        ));
+        #[cfg(feature = "share_clipboard")]
+        assert!(matches!(
+            menu.get_mut().command_for_test(SHARE_MIX),
+            Some(Command::ShareView)
+        ));
+        assert_eq!(
+            library.writer.pending(),
+            0,
+            "building the menu queues nothing"
         );
     }
 
