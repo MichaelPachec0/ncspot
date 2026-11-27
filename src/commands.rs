@@ -29,6 +29,54 @@ use ncspot::CONFIGURATION_FILE_NAME;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// The commands that only a view handles: the default handler refuses them as unsupported in
+/// this view. The one list of them, matched by the default handler and by [unsupported_here].
+macro_rules! unsupported_commands {
+    () => {
+        Command::Queue
+            | Command::PlayNext
+            | Command::Play
+            | Command::Save
+            | Command::SaveQueue
+            | Command::SaveView
+            | Command::Add
+            | Command::Delete
+            | Command::Focus(_)
+            | Command::Back
+            | Command::Open(_)
+            | Command::Goto(_)
+            | Command::Move(_, _)
+            | Command::Shift(_, _)
+            | Command::Jump(_)
+            | Command::Insert(_)
+            | Command::ShowRecommendations(_)
+            | Command::Sort(_, _)
+            | Command::LyricsScrollUp
+            | Command::LyricsScrollDown
+            | Command::LyricsOffset(_)
+            | Command::LyricsProviderCycle
+            | Command::LyricsRefetch
+            | Command::LyricsCopyLine
+            | Command::LyricsCopyAll
+            | Command::LyricsSeek
+            | Command::JukeboxViewCycle
+            | Command::JukeboxBounce
+            | Command::JukeboxSeekToBeat
+            | Command::JukeboxSettings
+            | Command::JukeboxGraphics
+            | Command::JukeboxSongSettings
+    };
+}
+
+/// Like [unsupported_commands], for the commands of the `share_clipboard` feature (match
+/// arms using it carry that feature's `cfg`).
+#[cfg(feature = "share_clipboard")]
+macro_rules! unsupported_share_commands {
+    () => {
+        Command::Share(_) | Command::ShareView
+    };
+}
+
 /// Upper bound for a count prefix, bounding the repeat loop.
 const MAX_COUNT: usize = 9999;
 
@@ -392,44 +440,9 @@ impl CommandManager {
                 Err("sort custom works in a playlist".to_string())
             }
 
-            Command::Queue
-            | Command::PlayNext
-            | Command::Play
-            | Command::Save
-            | Command::SaveQueue
-            | Command::SaveView
-            | Command::Add
-            | Command::Delete
-            | Command::Focus(_)
-            | Command::Back
-            | Command::Open(_)
-            | Command::Goto(_)
-            | Command::Move(_, _)
-            | Command::Shift(_, _)
-            | Command::Jump(_)
-            | Command::Insert(_)
-            | Command::ShowRecommendations(_)
-            | Command::Sort(_, _)
-            | Command::LyricsScrollUp
-            | Command::LyricsScrollDown
-            | Command::LyricsOffset(_)
-            | Command::LyricsProviderCycle
-            | Command::LyricsRefetch
-            | Command::LyricsCopyLine
-            | Command::LyricsCopyAll
-            | Command::LyricsSeek
-            | Command::JukeboxViewCycle
-            | Command::JukeboxBounce
-            | Command::JukeboxSeekToBeat
-            | Command::JukeboxSettings
-            | Command::JukeboxGraphics
-            | Command::JukeboxSongSettings => {
-                Err(unsupported_here(cmd).expect("an unsupported command has a text"))
-            }
+            unsupported_commands!() => Err(unsupported_text(cmd)),
             #[cfg(feature = "share_clipboard")]
-            Command::Share(_) | Command::ShareView => {
-                Err(unsupported_here(cmd).expect("an unsupported command has a text"))
-            }
+            unsupported_share_commands!() => Err(unsupported_text(cmd)),
             #[cfg(feature = "harness")]
             Command::Harness(crate::command::HarnessCommand::Dump(path)) => {
                 // Read before this command's own result replaces the last error.
@@ -964,51 +977,24 @@ impl CommandManager {
 }
 
 /// The error text for a command no view handles, or `None` for a command that
-/// is handled elsewhere. Kept apart from `CommandManager` so it can be tested.
+/// is handled elsewhere. For the tests: it matches on the same lists as the default handler,
+/// so they pin those lists.
+#[cfg(test)]
 pub(crate) fn unsupported_here(cmd: &Command) -> Option<String> {
-    let unsupported = match cmd {
-        Command::Queue
-        | Command::PlayNext
-        | Command::Play
-        | Command::Save
-        | Command::SaveQueue
-        | Command::SaveView
-        | Command::Add
-        | Command::Delete
-        | Command::Focus(_)
-        | Command::Back
-        | Command::Open(_)
-        | Command::Goto(_)
-        | Command::Move(_, _)
-        | Command::Shift(_, _)
-        | Command::Jump(_)
-        | Command::Insert(_)
-        | Command::ShowRecommendations(_)
-        | Command::Sort(_, _)
-        | Command::LyricsScrollUp
-        | Command::LyricsScrollDown
-        | Command::LyricsOffset(_)
-        | Command::LyricsProviderCycle
-        | Command::LyricsRefetch
-        | Command::LyricsCopyLine
-        | Command::LyricsCopyAll
-        | Command::LyricsSeek
-        | Command::JukeboxViewCycle
-        | Command::JukeboxBounce
-        | Command::JukeboxSeekToBeat
-        | Command::JukeboxSettings
-        | Command::JukeboxGraphics
-        | Command::JukeboxSongSettings => true,
+    match cmd {
+        unsupported_commands!() => Some(unsupported_text(cmd)),
         #[cfg(feature = "share_clipboard")]
-        Command::Share(_) | Command::ShareView => true,
-        _ => false,
-    };
-    unsupported.then(|| {
-        format!(
-            "The command \"{}\" is unsupported in this view",
-            cmd.basename()
-        )
-    })
+        unsupported_share_commands!() => Some(unsupported_text(cmd)),
+        _ => None,
+    }
+}
+
+/// The error the default handler gives a command no view handled.
+fn unsupported_text(cmd: &Command) -> String {
+    format!(
+        "The command \"{}\" is unsupported in this view",
+        cmd.basename()
+    )
 }
 
 #[cfg(test)]
@@ -1136,8 +1122,8 @@ mod tests {
     }
 
     /// Every command the default handler answers with the unsupported error, one value per
-    /// variant of its arms (a variant's arguments do not change the answer): each has a
-    /// text, so the handler's `expect` never fires. Keep in step with that arm.
+    /// variant of `unsupported_commands!` and `unsupported_share_commands!` (a variant's
+    /// arguments do not change the answer): each gets the text.
     #[test]
     fn every_command_the_default_handler_refuses_has_a_text() {
         use crate::command::{
