@@ -12,7 +12,7 @@ use crate::model::artist::Artist;
 use crate::model::playable::Playable;
 use crate::model::track::Track;
 use crate::queue::Queue;
-use crate::radio::{self, Seed, WebSimilar};
+use crate::radio::{self, Seed, WebRequest, WebSimilar};
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
 use crate::ui::album::AlbumView;
@@ -106,7 +106,11 @@ impl Album {
     }
 
     /// The Web API recommendations seeded by this album, as data. Loads all tracks first.
-    pub(crate) fn web_similar(&mut self, spotify: &Spotify) -> WebSimilar {
+    pub(crate) fn web_similar(
+        &mut self,
+        spotify: &Spotify,
+        request: &WebRequest<'_>,
+    ) -> WebSimilar {
         self.load_all_tracks(spotify.clone());
         const MAX_SEEDS: usize = 5;
         let Some(tracks) = self.tracks.as_ref() else {
@@ -129,11 +133,16 @@ impl Album {
             return WebSimilar::Nothing;
         }
 
-        match spotify.api.recommendations(
-            artist_id.as_ref().map(|aid| vec![aid.as_str()]),
-            None,
-            Some(track_ids),
-        ) {
+        let Some(answer) = request.send(|| {
+            spotify.api.recommendations(
+                artist_id.as_ref().map(|aid| vec![aid.as_str()]),
+                None,
+                Some(track_ids),
+            )
+        }) else {
+            return WebSimilar::Dropped;
+        };
+        match answer {
             Err(_) => WebSimilar::Failed,
             Ok(r) if r.tracks.is_empty() => WebSimilar::Nothing,
             Ok(r) => WebSimilar::Tracks {
@@ -325,7 +334,9 @@ impl ListItem for Album {
         let seed = self.radio_seed()?;
         let mut item = self.clone();
         let spotify = queue.get_spotify();
-        let attached = radio::fetch(&queue, &library, seed, move || item.web_similar(&spotify));
+        let attached = radio::fetch(&queue, &library, seed, move |request| {
+            item.web_similar(&spotify, request)
+        });
         Some(RadioView::new(queue, library, attached).into_boxed_view_ext())
     }
 
@@ -385,7 +396,10 @@ mod tests {
         a.id = Some("4aawyAB9vmqN3uQ7FjRGTy".into());
         // No token in the test Spotify: the album load fails and leaves tracks unloaded.
         assert!(a.tracks.is_none());
-        assert!(matches!(a.web_similar(&spotify()), WebSimilar::Failed));
+        assert!(matches!(
+            a.web_similar(&spotify(), &crate::radio::always_wanted()),
+            WebSimilar::Failed
+        ));
     }
 
     #[test]
@@ -394,7 +408,10 @@ mod tests {
         let mut a = Album::default_for_test("Al");
         a.artist_ids = vec!["4Z8W4fKeB5YxbusRsdQVPb".into()];
         a.tracks = Some(Vec::new());
-        assert!(matches!(a.web_similar(&spotify()), WebSimilar::Nothing));
+        assert!(matches!(
+            a.web_similar(&spotify(), &crate::radio::always_wanted()),
+            WebSimilar::Nothing
+        ));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::model::playable::Playable;
 use crate::model::track::Track;
 use crate::playlist_edit::{self, EditError};
 use crate::queue::Queue;
-use crate::radio::{self, Seed, WebSimilar};
+use crate::radio::{self, Seed, WebRequest, WebSimilar};
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
 use crate::ui::playlist::PlaylistView;
@@ -408,7 +408,11 @@ impl Playlist {
 
     /// The Web API recommendations seeded by this playlist's tracks, as data. Loads the
     /// tracks first.
-    pub(crate) fn web_similar(&mut self, spotify: &Spotify) -> WebSimilar {
+    pub(crate) fn web_similar(
+        &mut self,
+        spotify: &Spotify,
+        request: &WebRequest<'_>,
+    ) -> WebSimilar {
         self.load_tracks(spotify);
         const MAX_SEEDS: usize = 5;
         let Some(tracks) = self.tracks.as_ref() else {
@@ -427,11 +431,16 @@ impl Playlist {
             return WebSimilar::Nothing;
         }
 
-        match spotify.api.recommendations(
-            None,
-            None,
-            Some(track_ids.iter().map(|t| t.as_ref()).collect()),
-        ) {
+        let Some(answer) = request.send(|| {
+            spotify.api.recommendations(
+                None,
+                None,
+                Some(track_ids.iter().map(|t| t.as_ref()).collect()),
+            )
+        }) else {
+            return WebSimilar::Dropped;
+        };
+        match answer {
             Err(_) => WebSimilar::Failed,
             Ok(r) if r.tracks.is_empty() => WebSimilar::Nothing,
             Ok(r) => WebSimilar::Tracks {
@@ -592,7 +601,9 @@ impl ListItem for Playlist {
         let seed = self.radio_seed()?;
         let mut item = self.clone();
         let spotify = queue.get_spotify();
-        let attached = radio::fetch(&queue, &library, seed, move || item.web_similar(&spotify));
+        let attached = radio::fetch(&queue, &library, seed, move |request| {
+            item.web_similar(&spotify, request)
+        });
         Some(RadioView::new(queue, library, attached).into_boxed_view_ext())
     }
 
@@ -778,7 +789,7 @@ mod tests {
             crate::events::EventManager::new_for_test(),
         );
         assert!(matches!(
-            p.web_similar(&spotify),
+            p.web_similar(&spotify, &crate::radio::always_wanted()),
             crate::radio::WebSimilar::Nothing
         ));
     }
@@ -792,7 +803,7 @@ mod tests {
         );
         // No token in the test Spotify: the load fails and leaves tracks unloaded.
         assert!(matches!(
-            p.web_similar(&spotify),
+            p.web_similar(&spotify, &crate::radio::always_wanted()),
             crate::radio::WebSimilar::Failed
         ));
     }

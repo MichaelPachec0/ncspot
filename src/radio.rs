@@ -55,6 +55,41 @@ pub enum WebSimilar {
     Nothing,
     /// The call, or loading the seeds, failed.
     Failed,
+    /// The fetch was not wanted any more when the request was due; nothing was sent.
+    Dropped,
+}
+
+/// The recommendations request of a Web function: one at a time across all fetches, and only
+/// while the fetch is still wanted. The seed loading before it (the tracks of an album or a
+/// playlist) runs outside, so it does not hold up the request of another fetch.
+pub struct WebRequest<'a> {
+    wanted: &'a dyn Fn() -> bool,
+}
+
+impl WebRequest<'_> {
+    /// Run `request` under the Web step; `None`, with nothing sent, when the fetch is not
+    /// wanted any more by the time the step is free.
+    pub fn send<T>(&self, request: impl FnOnce() -> T) -> Option<T> {
+        let _one_at_a_time = WEB_STEP.lock();
+        if !(self.wanted)() {
+            return None;
+        }
+        Some(request())
+    }
+}
+
+/// A [WebRequest] that is always wanted, for tests of the Web functions.
+#[cfg(test)]
+pub(crate) fn always_wanted() -> WebRequest<'static> {
+    static YES: fn() -> bool = || true;
+    WebRequest { wanted: &YES }
+}
+
+/// A [WebRequest] that is never wanted, for tests of the Web functions.
+#[cfg(test)]
+pub(crate) fn never_wanted() -> WebRequest<'static> {
+    static NO: fn() -> bool = || false;
+    WebRequest { wanted: &NO }
 }
 
 /// The calls, latch and counts the radio decision uses: the [crate::spotify_api::WebApi] in
@@ -79,8 +114,8 @@ pub trait RadioCalls {
     fn count_fallback(&self);
 }
 
-/// The radio playlist path (track, album, artist). `wanted` is asked once, between the seed
-/// call and the playlist read.
+/// The radio playlist path (track, album, artist). `wanted` is asked before the seed call and
+/// again between the seed call and the playlist read.
 pub fn radio_playlist(calls: &impl RadioCalls, seed_uri: &str, wanted: &dyn Fn() -> bool) -> Radio {
     if !seed_is_valid(seed_uri) {
         debug!("radio: the seed does not parse, Web API");
@@ -89,6 +124,9 @@ pub fn radio_playlist(calls: &impl RadioCalls, seed_uri: &str, wanted: &dyn Fn()
     // Step 1.
     if !calls.usable(Area::Recommendations) || !calls.usable(Area::Playlists) {
         return Radio::UseWebApi;
+    }
+    if !wanted() {
+        return Radio::Dropped;
     }
     // Step 2: the seed call.
     let id = match calls.seed(seed_uri) {
@@ -124,8 +162,8 @@ pub fn radio_playlist(calls: &impl RadioCalls, seed_uri: &str, wanted: &dyn Fn()
     }
 }
 
-/// The station path (playlist). `wanted` is asked once, between the station call and the
-/// track lookup.
+/// The station path (playlist). `wanted` is asked before the station call and again between
+/// the station call and the track lookup.
 pub fn radio_station(
     calls: &impl RadioCalls,
     playlist_uri: &str,
@@ -138,6 +176,9 @@ pub fn radio_station(
     // Step 1.
     if !calls.usable(Area::Recommendations) || !calls.usable(Area::Metadata) {
         return Radio::UseWebApi;
+    }
+    if !wanted() {
+        return Radio::Dropped;
     }
     // Step 2: the station call.
     let mut uris = match calls.station(playlist_uri) {
@@ -226,8 +267,8 @@ pub enum Seed {
     WebOnly,
 }
 
-/// Held for the Web step of a fetch, so the Web functions of different seeds run one after
-/// another, as they did on the UI thread.
+/// Held for the recommendations request of a Web function, so the requests of different
+/// seeds are sent one after another, as they were on the UI thread.
 static WEB_STEP: Mutex<()> = Mutex::new(());
 
 /// Start the fetch for `seed` (or attach to the one in flight for it) on the app's registry;
@@ -236,7 +277,7 @@ pub fn fetch(
     queue: &Arc<Queue>,
     library: &Arc<Library>,
     seed: Seed,
-    web: impl FnOnce() -> WebSimilar + Send + 'static,
+    web: impl FnOnce(&WebRequest<'_>) -> WebSimilar + Send + 'static,
 ) -> Attached {
     let calls = queue.get_spotify().api;
     let library = library.clone();
@@ -251,7 +292,7 @@ pub fn fetch_with(
     registry: &Registry,
     calls: impl RadioCalls + Send + 'static,
     seed: Seed,
-    web: impl FnOnce() -> WebSimilar + Send + 'static,
+    web: impl FnOnce(&WebRequest<'_>) -> WebSimilar + Send + 'static,
     redraw: impl Fn() + Send + 'static,
 ) -> Attached {
     let key = match &seed {
@@ -273,7 +314,7 @@ pub fn fetch_with(
 fn decide(
     calls: &impl RadioCalls,
     seed: Seed,
-    web: impl FnOnce() -> WebSimilar,
+    web: impl FnOnce(&WebRequest<'_>) -> WebSimilar,
     wanted: &dyn Fn() -> bool,
 ) -> Option<Outcome> {
     let (radio, station_title) = match seed {
@@ -294,19 +335,23 @@ fn decide(
     }
 }
 
-/// The Web step: one at a time, only while wanted, and inside a no-waits scope (a
-/// rate-limited client is not waited for and nothing is sent again, as on the UI thread).
-fn web_step(web: impl FnOnce() -> WebSimilar, wanted: &dyn Fn() -> bool) -> Option<Outcome> {
-    let _one_at_a_time = WEB_STEP.lock();
+/// The Web step: only while wanted, and inside a no-waits scope (a rate-limited client is not
+/// waited for and nothing is sent again, as on the UI thread). Its recommendations request
+/// runs one at a time (see [WebRequest]).
+fn web_step(
+    web: impl FnOnce(&WebRequest<'_>) -> WebSimilar,
+    wanted: &dyn Fn() -> bool,
+) -> Option<Outcome> {
     if !wanted() {
         return None;
     }
     let _no_waits = NoWaits::enter();
-    Some(match web() {
-        WebSimilar::Tracks { title, tracks } => Outcome::Tracks { title, tracks },
-        WebSimilar::Nothing => Outcome::Nothing,
-        WebSimilar::Failed => Outcome::Failed,
-    })
+    match web(&WebRequest { wanted }) {
+        WebSimilar::Tracks { title, tracks } => Some(Outcome::Tracks { title, tracks }),
+        WebSimilar::Nothing => Some(Outcome::Nothing),
+        WebSimilar::Failed => Some(Outcome::Failed),
+        WebSimilar::Dropped => None,
+    }
 }
 
 /// A scripted [RadioCalls] for tests. `Send`, so a fetch thread can own it.
@@ -655,7 +700,7 @@ mod tests {
                 vec![seed_call(), read_call()]
             )
         );
-        assert_eq!(wanted, 1, "wanted asked");
+        assert_eq!(wanted, 2, "wanted asked before step 2 and before step 3");
     }
 
     #[test]
@@ -769,7 +814,7 @@ mod tests {
         };
         assert_eq!(playlist.num_tracks, 2);
         assert_eq!(playlist.snapshot_id, "cmV2");
-        assert_eq!(wanted, 1, "wanted asked");
+        assert_eq!(wanted, 2, "wanted asked before step 2 and before step 3");
     }
 
     #[test]
@@ -905,7 +950,7 @@ mod tests {
                 vec![station_call(), lookup_call(&[T1, T2])]
             )
         );
-        assert_eq!(wanted, 1, "wanted asked");
+        assert_eq!(wanted, 2, "wanted asked before step 2 and before step 3");
     }
 
     #[test]
@@ -1004,7 +1049,7 @@ mod tests {
                 vec![station_call(), lookup_call(&[T1, T2])]
             )
         );
-        assert_eq!(wanted, 1, "wanted asked");
+        assert_eq!(wanted, 2, "wanted asked before step 2 and before step 3");
     }
 
     #[test]
@@ -1191,25 +1236,29 @@ mod tests {
         );
     }
 
+    /// A `wanted` that answers yes `yes` times, then no; it counts how often it was asked.
+    fn wanted_for(yes: usize, asked: &Cell<usize>) -> impl Fn() -> bool + '_ {
+        move || {
+            asked.set(asked.get() + 1);
+            asked.get() <= yes
+        }
+    }
+
     #[test]
     fn not_wanted_after_the_seed_call_ends_as_dropped() {
         let asked = Cell::new(0);
-        let unwanted = || {
-            asked.set(asked.get() + 1);
-            false
-        };
-
         let fake = seeded();
-        let radio = radio_playlist(&fake, SEED, &unwanted);
+        let radio = radio_playlist(&fake, SEED, &wanted_for(1, &asked));
         assert_eq!(
             outcome(&radio, &fake),
             ("dropped".into(), vec![], 0, 0, vec![seed_call()])
         );
-        assert_eq!(asked.get(), 1);
+        assert_eq!(asked.get(), 2);
 
         // The station path likewise: no lookup after the station call.
+        let asked = Cell::new(0);
         let fake = stationed();
-        let radio = radio_station(&fake, PLAYLIST_URI, &unwanted);
+        let radio = radio_station(&fake, PLAYLIST_URI, &wanted_for(1, &asked));
         assert_eq!(
             outcome(&radio, &fake),
             ("dropped".into(), vec![], 0, 0, vec![station_call()])
@@ -1218,17 +1267,36 @@ mod tests {
     }
 
     #[test]
-    fn wanted_is_not_asked_when_step_two_ends_the_fetch() {
-        let asked = Cell::new(false);
-        let wanted = || {
-            asked.set(true);
-            true
-        };
+    fn not_wanted_before_the_first_call_sends_nothing() {
+        let asked = Cell::new(0);
+        let fake = seeded();
+        let radio = radio_playlist(&fake, SEED, &wanted_for(0, &asked));
+        assert_eq!(
+            outcome(&radio, &fake),
+            ("dropped".into(), vec![], 0, 0, vec![])
+        );
+        assert_eq!(asked.get(), 1);
+
+        let asked = Cell::new(0);
+        let fake = stationed();
+        let radio = radio_station(&fake, PLAYLIST_URI, &wanted_for(0, &asked));
+        assert_eq!(
+            outcome(&radio, &fake),
+            ("dropped".into(), vec![], 0, 0, vec![])
+        );
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn wanted_is_asked_once_when_step_two_ends_the_fetch() {
+        let asked = Cell::new(0);
         let fake = FakeCalls::new().seed_answer(Ok(None));
-        radio_playlist(&fake, SEED, &wanted);
+        radio_playlist(&fake, SEED, &wanted_for(usize::MAX, &asked));
+        assert_eq!(asked.get(), 1);
+        let asked = Cell::new(0);
         let fake = FakeCalls::new().station_answer(Err(transient()));
-        radio_station(&fake, PLAYLIST_URI, &wanted);
-        assert!(!asked.get());
+        radio_station(&fake, PLAYLIST_URI, &wanted_for(usize::MAX, &asked));
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]
@@ -1533,31 +1601,47 @@ mod fetch_tests {
 
     /// The fake, shared; the first call named `at` waits until the returned gate opens.
     fn gated(fake: FakeCalls, at: &'static str) -> (Arc<FakeCalls>, Hooked, Sender<()>) {
+        let (fake, calls, gate, _inside) = gated_inside(fake, at);
+        (fake, calls, gate)
+    }
+
+    /// [gated], with a receiver that hears once the fetch waits inside the call named `at`.
+    fn gated_inside(
+        fake: FakeCalls,
+        at: &'static str,
+    ) -> (Arc<FakeCalls>, Hooked, Sender<()>, Receiver<()>) {
         let fake = Arc::new(fake);
         let (gate, gate_rx) = mpsc::channel();
         let gate_rx = Mutex::new(Some(gate_rx));
+        let (inside, inside_rx) = mpsc::channel();
         let calls = Hooked {
             fake: fake.clone(),
             hook: Box::new(move |name| {
                 if name == at
                     && let Some(rx) = gate_rx.lock().take()
                 {
+                    let _ = inside.send(());
                     rx.recv_timeout(WAIT).expect("gate never opened");
                 }
             }),
         };
-        (fake, calls, gate)
+        (fake, calls, gate, inside_rx)
     }
 
     /// A Web function that answers `answer` and reports, on the receiver, `may_wait()` as
     /// seen inside it. Its sender is dropped with the function, so a fetch that ended without
     /// running it leaves the receiver disconnected and empty.
-    fn web(answer: WebSimilar) -> (impl FnOnce() -> WebSimilar + Send + 'static, Receiver<bool>) {
+    fn web(
+        answer: WebSimilar,
+    ) -> (
+        impl FnOnce(&WebRequest<'_>) -> WebSimilar + Send + 'static,
+        Receiver<bool>,
+    ) {
         let (tx, rx) = mpsc::channel();
         (
-            move || {
+            move |request: &WebRequest<'_>| {
                 let _ = tx.send(may_wait());
-                answer
+                request.send(|| answer).unwrap_or(WebSimilar::Dropped)
             },
             rx,
         )
@@ -1655,9 +1739,12 @@ mod fetch_tests {
     }
 
     #[test]
-    fn not_wanted_after_a_counted_fallback_keeps_the_count() {
+    fn a_view_closed_before_the_seed_call_sends_nothing() {
         let registry = Registry::new();
-        let (fake, calls, gate) = gated(FakeCalls::new().seed_answer(Ok(None)), "seed");
+        let (fake, calls, gate, inside) = gated_inside(
+            FakeCalls::new().seed_answer(Ok(Some(RADIO_ID.into()))),
+            "usable",
+        );
         let (web, ran) = web(web_tracks());
         let (redraw, redrawn) = redraw_signal();
         let view = fetch_with(
@@ -1667,6 +1754,33 @@ mod fetch_tests {
             web,
             redraw,
         );
+        inside.recv_timeout(WAIT).expect("step 1 never ran");
+        drop(view);
+        gate.send(()).unwrap();
+        ended(&redrawn);
+        assert!(never_ran(&ran));
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        assert_eq!((fake.ok(), fake.fallback()), (0, 0));
+    }
+
+    #[test]
+    fn not_wanted_after_a_counted_fallback_keeps_the_count() {
+        let registry = Registry::new();
+        let (fake, calls, gate, inside) =
+            gated_inside(FakeCalls::new().seed_answer(Ok(None)), "seed");
+        let (web, ran) = web(web_tracks());
+        let (redraw, redrawn) = redraw_signal();
+        let view = fetch_with(
+            &registry,
+            calls,
+            Seed::RadioPlaylist(SEED.into()),
+            web,
+            redraw,
+        );
+        // Dropped while the seed call runs (before it, nothing would be sent at all).
+        inside
+            .recv_timeout(WAIT)
+            .expect("the seed call was never sent");
         drop(view);
         gate.send(()).unwrap();
         ended(&redrawn);
@@ -1678,7 +1792,7 @@ mod fetch_tests {
     #[test]
     fn a_dropped_radio_never_calls_web() {
         let registry = Registry::new();
-        let (fake, calls, gate) = gated(
+        let (fake, calls, gate, inside) = gated_inside(
             FakeCalls::new().seed_answer(Ok(Some(RADIO_ID.into()))),
             "seed",
         );
@@ -1691,6 +1805,9 @@ mod fetch_tests {
             web,
             redraw,
         );
+        inside
+            .recv_timeout(WAIT)
+            .expect("the seed call was never sent");
         drop(view);
         gate.send(()).unwrap();
         ended(&redrawn);
@@ -1719,7 +1836,7 @@ mod fetch_tests {
     }
 
     #[test]
-    fn two_web_functions_do_not_run_at_the_same_time() {
+    fn two_recommendations_requests_do_not_run_at_the_same_time() {
         let registry = Registry::new();
         let inside = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(0));
@@ -1731,17 +1848,21 @@ mod fetch_tests {
             }
         };
 
-        // The first Web function holds on until the gate opens.
+        // The first recommendations request holds on until the gate opens.
         let (entered, entered_rx) = mpsc::channel();
         let (gate, gate_rx) = mpsc::channel::<()>();
         let first = {
             let (enter, inside) = (enter.clone(), inside.clone());
-            move || {
-                enter();
-                entered.send(()).unwrap();
-                gate_rx.recv_timeout(WAIT).expect("gate never opened");
-                inside.fetch_sub(1, Ordering::SeqCst);
-                WebSimilar::Nothing
+            move |request: &WebRequest<'_>| {
+                request
+                    .send(|| {
+                        enter();
+                        entered.send(()).unwrap();
+                        gate_rx.recv_timeout(WAIT).expect("gate never opened");
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        WebSimilar::Nothing
+                    })
+                    .unwrap_or(WebSimilar::Dropped)
             }
         };
         let (redraw_a, redrawn_a) = redraw_signal();
@@ -1749,7 +1870,7 @@ mod fetch_tests {
         entered_rx.recv_timeout(WAIT).unwrap();
 
         // The second fetch goes to the Web step (its area is unusable) while the first is
-        // inside its Web function.
+        // inside its request.
         let (reached, reached_rx) = mpsc::channel();
         let reached = Mutex::new(reached);
         let calls = Hooked {
@@ -1760,10 +1881,14 @@ mod fetch_tests {
         };
         let second = {
             let inside = inside.clone();
-            move || {
-                enter();
-                inside.fetch_sub(1, Ordering::SeqCst);
-                WebSimilar::Failed
+            move |request: &WebRequest<'_>| {
+                request
+                    .send(|| {
+                        enter();
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        WebSimilar::Failed
+                    })
+                    .unwrap_or(WebSimilar::Dropped)
             }
         };
         let (redraw_b, redrawn_b) = redraw_signal();
@@ -1777,7 +1902,7 @@ mod fetch_tests {
         reached_rx.recv_timeout(WAIT).unwrap();
         assert!(
             WEB_STEP.try_lock().is_none(),
-            "the Web step is held while a Web function runs"
+            "the Web step is held while a request runs"
         );
 
         gate.send(()).unwrap();
@@ -1786,6 +1911,67 @@ mod fetch_tests {
         assert_eq!(most.load(Ordering::SeqCst), 1);
         assert_eq!(describe(a.outcome()), "nothing");
         assert_eq!(describe(b.outcome()), "failed");
+    }
+
+    /// A Web function that reports when it starts loading its seeds, waits for the returned
+    /// gate (the track load), then sends its request; the flag says whether it was sent.
+    #[allow(clippy::type_complexity)]
+    fn loading_web() -> (
+        impl FnOnce(&WebRequest<'_>) -> WebSimilar + Send + 'static,
+        Receiver<()>,
+        Sender<()>,
+        Arc<AtomicUsize>,
+    ) {
+        let (loading, loading_rx) = mpsc::channel();
+        let (gate, gate_rx) = mpsc::channel::<()>();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counted = sent.clone();
+        let web = move |request: &WebRequest<'_>| {
+            loading.send(()).unwrap();
+            gate_rx.recv_timeout(WAIT).expect("gate never opened");
+            request
+                .send(|| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    WebSimilar::Nothing
+                })
+                .unwrap_or(WebSimilar::Dropped)
+        };
+        (web, loading_rx, gate, sent)
+    }
+
+    #[test]
+    fn a_second_fetch_is_not_held_up_while_the_first_loads_its_seeds() {
+        let registry = Registry::new();
+        let (first, loading, gate, sent) = loading_web();
+        let (redraw_a, redrawn_a) = redraw_signal();
+        let a = fetch_with(&registry, FakeCalls::new(), Seed::WebOnly, first, redraw_a);
+        loading.recv_timeout(WAIT).unwrap();
+
+        // The first fetch is loading its seeds: the second one sends its request and ends.
+        let (second, ran_b) = web(web_tracks());
+        let (redraw_b, redrawn_b) = redraw_signal();
+        let b = fetch_with(&registry, FakeCalls::new(), Seed::WebOnly, second, redraw_b);
+        ended(&redrawn_b);
+        assert_eq!(ran_b.try_recv(), Ok(false));
+        assert_eq!(describe(b.outcome()), format!("tracks Web: {T2}"));
+
+        gate.send(()).unwrap();
+        ended(&redrawn_a);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        assert_eq!(describe(a.outcome()), "nothing");
+    }
+
+    #[test]
+    fn not_wanted_after_the_seed_load_sends_no_request() {
+        let registry = Registry::new();
+        let (web, loading, gate, sent) = loading_web();
+        let (redraw, redrawn) = redraw_signal();
+        let view = fetch_with(&registry, FakeCalls::new(), Seed::WebOnly, web, redraw);
+        loading.recv_timeout(WAIT).unwrap();
+        drop(view);
+        gate.send(()).unwrap();
+        ended(&redrawn);
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "a request was sent");
     }
 
     #[test]
@@ -1896,27 +2082,31 @@ mod fetch_tests {
         assert!(second_fake.asked().is_empty() && second_fake.calls().is_empty());
     }
 
-    /// Two fetches of `seed` on one registry: the first one's Web function holds on until
+    /// Two fetches of `seed` on one registry: the first one's request holds on until
     /// the second fetch has started. Each must run its own Web function and keep its own
     /// outcome.
     fn two_unregistered_fetches(seed: impl Fn() -> Seed) {
         let registry = Registry::new();
         let (entered, entered_rx) = mpsc::channel();
         let (gate, gate_rx) = mpsc::channel::<()>();
-        let first = move || {
-            entered.send(()).unwrap();
-            gate_rx.recv_timeout(WAIT).expect("gate never opened");
-            WebSimilar::Nothing
+        let first = move |request: &WebRequest<'_>| {
+            request
+                .send(|| {
+                    entered.send(()).unwrap();
+                    gate_rx.recv_timeout(WAIT).expect("gate never opened");
+                    WebSimilar::Nothing
+                })
+                .unwrap_or(WebSimilar::Dropped)
         };
         let (redraw_a, redrawn_a) = redraw_signal();
         let a = fetch_with(&registry, FakeCalls::new(), seed(), first, redraw_a);
-        // The first fetch is inside its Web function (and holds the Web step).
+        // The first fetch is inside its request (and holds the Web step).
         entered_rx.recv_timeout(WAIT).unwrap();
 
         let (second, ran_b) = web(WebSimilar::Failed);
         let (redraw_b, redrawn_b) = redraw_signal();
         let b = fetch_with(&registry, FakeCalls::new(), seed(), second, redraw_b);
-        // The second Web function waits for the Web step; opening the gate frees it.
+        // The second request waits for the Web step; opening the gate frees it.
         gate.send(()).unwrap();
         ended(&redrawn_a);
         ended(&redrawn_b);
