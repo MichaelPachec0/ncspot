@@ -1034,7 +1034,79 @@ mod tests {
             unsupported_here(&Command::SaveView),
             Some("The command \"save view\" is unsupported in this view".into())
         );
+        assert_eq!(
+            unsupported_here(&Command::Save),
+            Some("The command \"save\" is unsupported in this view".into())
+        );
+        #[cfg(feature = "share_clipboard")]
+        assert_eq!(
+            unsupported_here(&Command::ShareView),
+            Some("The command \"share view\" is unsupported in this view".into())
+        );
         assert_eq!(unsupported_here(&Command::Noop), None);
+    }
+
+    /// Every command the default handler answers with the unsupported error, one value per
+    /// variant of its arms (a variant's arguments do not change the answer): each has a
+    /// text, so the handler's `expect` never fires. Keep in step with that arm.
+    #[test]
+    fn every_command_the_default_handler_refuses_has_a_text() {
+        use crate::command::{
+            GotoMode, InsertSource, JumpMode, MoveAmount, MoveMode, ShiftMode, SortDirection,
+            SortKey, TargetMode,
+        };
+        use crate::spotify::UriType;
+        use crate::spotify_url::SpotifyUrl;
+        let refused = vec![
+            Command::Queue,
+            Command::PlayNext,
+            Command::Play,
+            Command::Save,
+            Command::SaveQueue,
+            Command::SaveView,
+            Command::Add,
+            Command::Delete,
+            Command::Focus("library".into()),
+            Command::Back,
+            Command::Open(TargetMode::Selected),
+            Command::Goto(GotoMode::Album),
+            Command::Move(MoveMode::Down, MoveAmount::Integer(1)),
+            Command::Shift(ShiftMode::Up, None),
+            Command::Jump(JumpMode::Next),
+            Command::Insert(InsertSource::Input(SpotifyUrl::new("x", UriType::Track))),
+            Command::ShowRecommendations(TargetMode::Selected),
+            Command::Sort(SortKey::Title, SortDirection::Ascending),
+            Command::LyricsScrollUp,
+            Command::LyricsScrollDown,
+            Command::LyricsOffset(1),
+            Command::LyricsProviderCycle,
+            Command::LyricsRefetch,
+            Command::LyricsCopyLine,
+            Command::LyricsCopyAll,
+            Command::LyricsSeek,
+            Command::JukeboxViewCycle,
+            Command::JukeboxBounce,
+            Command::JukeboxSeekToBeat,
+            Command::JukeboxSettings,
+            Command::JukeboxGraphics,
+            Command::JukeboxSongSettings,
+        ];
+        #[cfg(feature = "share_clipboard")]
+        let refused = {
+            let mut refused = refused;
+            refused.extend([Command::Share(TargetMode::Selected), Command::ShareView]);
+            refused
+        };
+        for cmd in &refused {
+            assert_eq!(
+                unsupported_here(cmd),
+                Some(format!(
+                    "The command \"{}\" is unsupported in this view",
+                    cmd.basename()
+                )),
+                "{cmd:?}"
+            );
+        }
     }
 
     #[test]
