@@ -33,6 +33,7 @@ use crate::internal_api::hashes::HashStore;
 use crate::internal_api::metadata::Missing;
 use crate::internal_api::playlist::{self, Head, PlaylistItem, RootHead, Rootlist};
 use crate::internal_api::playlist_write::{self, Created};
+use crate::internal_api::radio;
 use crate::internal_api::search::Kind;
 use crate::internal_api::{Area, InternalApi, Settings, bridge, fallback, metadata, run_attempts};
 use crate::model::album::Album;
@@ -43,6 +44,7 @@ use crate::model::playable::Playable;
 use crate::model::playlist::Playlist;
 use crate::model::track::Track;
 use crate::playlist_items;
+use crate::radio::RadioCalls;
 use crate::rate_limit::{
     Attempt, ClientLabel, Stamp, ThrottleState, may_wait, parse_retry_after, random_jitter,
     run_rate_limited,
@@ -1935,6 +1937,46 @@ impl WebApi {
             self.api_with_retry(Route::Bulk, |api| api.current_user())
         })
         .ok_or(())
+    }
+}
+
+/// The radio calls, each sent once. The seed and station calls are not counted by
+/// themselves; the decision counts `recommendations` once it knows the answer was usable.
+impl RadioCalls for WebApi {
+    fn usable(&self, area: Area) -> bool {
+        self.internal_usable(area)
+    }
+
+    fn seed(&self, seed_uri: &str) -> Result<Option<String>, InternalError> {
+        self.run_internal_once_uncounted(Area::Recommendations, |session| {
+            radio::radio_playlist(session, seed_uri.to_string())
+        })
+    }
+
+    fn station(&self, playlist_uri: &str) -> Result<Vec<String>, InternalError> {
+        self.run_internal_once_uncounted(Area::Recommendations, |session| {
+            radio::station(session, playlist_uri.to_string())
+        })
+    }
+
+    fn read(&self, playlist_id: &str) -> Result<(Head, Vec<Playable>), InternalError> {
+        self.playlist_playables_once(playlist_id)
+    }
+
+    fn lookup(&self, uris: &[String]) -> Result<Vec<Track>, InternalError> {
+        self.tracks_once(Area::Metadata, uris)
+    }
+
+    fn latch(&self, area: Area, err: &InternalError) {
+        self.latch_area(area, err);
+    }
+
+    fn count_ok(&self) {
+        self.count_internal_ok(Area::Recommendations);
+    }
+
+    fn count_fallback(&self) {
+        Self::count_fallback(self, Area::Recommendations);
     }
 }
 
