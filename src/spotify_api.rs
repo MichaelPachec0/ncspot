@@ -659,7 +659,7 @@ impl WebApi {
         id: &str,
         known: &HashMap<String, Playable>,
     ) -> Result<(Head, Vec<Playable>), InternalError> {
-        self.playables_with(id, known, false)
+        self.playables_with(id, known, false, None)
     }
 
     /// [Self::playlist_playables_at]; with `once` every internal call (the contents read and
@@ -669,6 +669,7 @@ impl WebApi {
         id: &str,
         known: &HashMap<String, Playable>,
         once: bool,
+        max_items: Option<usize>,
     ) -> Result<(Head, Vec<Playable>), InternalError> {
         let (head, items) = if once {
             self.playlist_contents_with(id, true, playlist::contents)?
@@ -676,7 +677,7 @@ impl WebApi {
             // The existing path, unchanged (and it keeps playlist_contents in use).
             self.playlist_contents(id)?
         };
-        let wanted = playlist_items::unknown_uris(&items, known);
+        let wanted = uris_to_fetch(&items, known, max_items);
         let (episodes, tracks): (Vec<String>, Vec<String>) = wanted
             .into_iter()
             .partition(|uri| uri.starts_with("spotify:episode:"));
@@ -694,12 +695,14 @@ impl WebApi {
 
     /// Like [Self::playlist_playables_at] with nothing known, every internal call (the
     /// contents read and each track and episode batch) sent once (see
-    /// [Self::run_internal_once]).
+    /// [Self::run_internal_once]). A playlist of more than `max_items` items gets no track or
+    /// episode batch: its items come back without metadata, so only the contents read is sent.
     pub(crate) fn playlist_playables_once(
         &self,
         id: &str,
+        max_items: usize,
     ) -> Result<(Head, Vec<Playable>), InternalError> {
-        self.playables_with(id, &HashMap::new(), true)
+        self.playables_with(id, &HashMap::new(), true, Some(max_items))
     }
 
     pub fn collection_delta(&self, set: &'static str, token: &str) -> Result<Delta, InternalError> {
@@ -1937,6 +1940,19 @@ impl WebApi {
     }
 }
 
+/// The uris of `items` to fetch metadata for: those not in `known`, or none at all when there
+/// are more than `max_items` items.
+fn uris_to_fetch(
+    items: &[PlaylistItem],
+    known: &HashMap<String, Playable>,
+    max_items: Option<usize>,
+) -> Vec<String> {
+    if max_items.is_some_and(|max| items.len() > max) {
+        return Vec::new();
+    }
+    playlist_items::unknown_uris(items, known)
+}
+
 /// The radio calls, each sent once. The seed and station calls are not counted by
 /// themselves; the decision counts `recommendations` once it knows the answer was usable.
 impl RadioCalls for WebApi {
@@ -1957,7 +1973,7 @@ impl RadioCalls for WebApi {
     }
 
     fn read(&self, playlist_id: &str) -> Result<(Head, Vec<Playable>), InternalError> {
-        self.playlist_playables_once(playlist_id)
+        self.playlist_playables_once(playlist_id, crate::radio::RADIO_PLAYLIST_MAX)
     }
 
     fn lookup(&self, uris: &[String]) -> Result<Vec<Track>, InternalError> {
@@ -2528,6 +2544,23 @@ mod test {
             Err(InternalError::Transient("timeout".into()))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn items(n: usize) -> Vec<PlaylistItem> {
+        (0..n)
+            .map(|i| PlaylistItem {
+                uri: format!("spotify:track:{i:022}"),
+                added_at: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_playlist_over_the_item_cap_fetches_no_metadata() {
+        let known = HashMap::new();
+        assert!(uris_to_fetch(&items(201), &known, Some(200)).is_empty());
+        assert_eq!(uris_to_fetch(&items(200), &known, Some(200)).len(), 200);
+        assert_eq!(uris_to_fetch(&items(201), &known, None).len(), 201);
     }
 
     #[test]

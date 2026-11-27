@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use crate::internal_api::Area;
 use crate::internal_api::error::InternalError;
 use crate::internal_api::playlist::Head;
-use crate::internal_api::radio::seed_is_valid;
+use crate::internal_api::radio::{STATION_COUNT, seed_is_valid};
 use crate::library::Library;
 use crate::model::playable::Playable;
 use crate::model::playlist::Playlist;
@@ -27,6 +27,10 @@ use crate::rate_limit::NoWaits;
 
 /// The name of a radio playlist whose head carries none.
 const FALLBACK_NAME: &str = "Radio";
+
+/// The most items a radio playlist may have to be read through the internal API; a longer
+/// one goes to the Web API, so a reply cannot set how many track batches are sent.
+pub(crate) const RADIO_PLAYLIST_MAX: usize = 200;
 
 /// What a radio fetch ended with.
 #[derive(Debug)]
@@ -62,7 +66,8 @@ pub trait RadioCalls {
     fn seed(&self, seed_uri: &str) -> Result<Option<String>, InternalError>;
     /// The station call: the track uris of a playlist's station.
     fn station(&self, playlist_uri: &str) -> Result<Vec<String>, InternalError>;
-    /// The playlist read: head and items (placeholders for items without metadata).
+    /// The playlist read: head and items (placeholders for items without metadata). A playlist
+    /// of more than [RADIO_PLAYLIST_MAX] items may come back without any metadata.
     fn read(&self, playlist_id: &str) -> Result<(Head, Vec<Playable>), InternalError>;
     /// The track lookup under `metadata`: tracks in request order, unknown ones left out.
     fn lookup(&self, uris: &[String]) -> Result<Vec<Track>, InternalError>;
@@ -103,6 +108,10 @@ pub fn radio_playlist(calls: &impl RadioCalls, seed_uri: &str, wanted: &dyn Fn()
             debug!("radio: the radio playlist head has no revision, Web API");
             fell_back(calls)
         }
+        Ok((_, items)) if items.len() > RADIO_PLAYLIST_MAX => {
+            debug!("radio: the radio playlist has more than {RADIO_PLAYLIST_MAX} items, Web API");
+            fell_back(calls)
+        }
         Ok((head, items)) if items.iter().any(|item| !is_placeholder(item)) => {
             calls.count_ok();
             Radio::Playlist(built_playlist(&id, &head, items))
@@ -131,7 +140,7 @@ pub fn radio_station(
         return Radio::UseWebApi;
     }
     // Step 2: the station call.
-    let uris = match calls.station(playlist_uri) {
+    let mut uris = match calls.station(playlist_uri) {
         Ok(uris) if !uris.is_empty() => uris,
         Ok(_) => {
             debug!("radio: the station reply has no track, Web API");
@@ -139,6 +148,8 @@ pub fn radio_station(
         }
         Err(err) => return failed_call(calls, Area::Recommendations, &err),
     };
+    // A reply longer than the tracks asked for does not set how many batches are looked up.
+    uris.truncate(STATION_COUNT);
     if !wanted() {
         return Radio::Dropped;
     }
@@ -464,7 +475,7 @@ mod tests {
 
     use librespot_protocol::playlist4_external::ListChanges;
 
-    use super::fake::FakeCalls;
+    use super::fake::{FakeCalls, ReadResult};
     use super::*;
     use crate::internal_api::playlist::{RootHead, Rootlist};
     use crate::playlist_edit::{PlaylistServer, reload_cleared};
@@ -1277,6 +1288,64 @@ mod tests {
                 1,
                 0,
                 vec![station_call(), lookup_call(&[T3, T1, T2])]
+            )
+        );
+    }
+
+    /// `n` distinct track uris.
+    fn many_uris(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("spotify:track:{i:022}")).collect()
+    }
+
+    #[test]
+    fn a_long_station_reply_is_cut_to_the_tracks_asked_for() {
+        let uris = many_uris(STATION_COUNT + 30);
+        let fake = FakeCalls::new()
+            .station_answer(Ok(uris.clone()))
+            .lookup_answer(Ok(vec![track(&uris[0])]));
+        let radio = station_path(&fake);
+        let asked: Vec<&str> = uris[..STATION_COUNT].iter().map(String::as_str).collect();
+        assert_eq!(
+            outcome(&radio, &fake),
+            (
+                format!("tracks {}", uris[0]),
+                vec![],
+                1,
+                0,
+                vec![station_call(), lookup_call(&asked)]
+            )
+        );
+    }
+
+    /// A read of a radio playlist with `n` items, the first a real track.
+    fn read_of(n: usize) -> ReadResult {
+        let mut items: Vec<Playable> = many_uris(n).iter().map(|uri| placeholder(uri)).collect();
+        items[0] = Playable::Track(track(T1));
+        Ok((good_head(), items))
+    }
+
+    #[test]
+    fn a_radio_playlist_longer_than_the_cap_goes_to_the_web_api() {
+        let fake = seeded().read_answer(read_of(RADIO_PLAYLIST_MAX + 1));
+        let radio = playlist_path(&fake);
+        assert_eq!(
+            outcome(&radio, &fake),
+            ("web".into(), vec![], 0, 1, vec![seed_call(), read_call()])
+        );
+    }
+
+    #[test]
+    fn a_radio_playlist_at_the_cap_is_shown() {
+        let fake = seeded().read_answer(read_of(RADIO_PLAYLIST_MAX));
+        let radio = playlist_path(&fake);
+        assert_eq!(
+            outcome(&radio, &fake),
+            (
+                format!("playlist {RADIO_ID}"),
+                vec![],
+                1,
+                0,
+                vec![seed_call(), read_call()]
             )
         );
     }

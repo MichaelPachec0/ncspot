@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::error::{InternalError, classify};
 
 /// Tracks asked of one station call.
-const STATION_COUNT: usize = 50;
+pub(crate) const STATION_COUNT: usize = 50;
 
 /// Whether `uri` is a seed the radio calls can send (librespot accepts the uri).
 pub fn seed_is_valid(uri: &str) -> bool {
