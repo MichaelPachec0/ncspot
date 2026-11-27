@@ -49,14 +49,19 @@ pub fn placeholder(uri: &str) -> Playable {
     })
 }
 
-/// Whether `p` is what [placeholder] builds: its fixed title, no artists, not playable. A
-/// local file and a real track that is merely unplayable are not placeholders.
+/// Whether `p` is what [placeholder] builds: its fixed title, no artists, no duration, album or
+/// url, not local and not playable. A local file and a real track that is merely unplayable are
+/// not placeholders.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn is_placeholder(p: &Playable) -> bool {
     match p {
         Playable::Track(track) => {
             track.title == UNAVAILABLE
                 && track.artists.is_empty()
+                && track.duration == 0
+                && track.album.is_none()
+                && track.url.is_empty()
+                && !track.is_local
                 && track.is_playable == Some(false)
         }
         Playable::Episode(_) => false,
@@ -216,6 +221,12 @@ mod tests {
         assert!(!is_placeholder(&Playable::Track(unplayable)));
         let local = local_track("spotify:local:Art:Alb:Song:200").unwrap();
         assert!(!is_placeholder(&Playable::Track(local)));
+        let Playable::Track(mut lookalike) = placeholder("spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        else {
+            unreachable!()
+        };
+        lookalike.duration = 180_000;
+        assert!(!is_placeholder(&Playable::Track(lookalike)));
     }
 
     #[test]

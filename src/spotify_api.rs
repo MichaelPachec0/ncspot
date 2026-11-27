@@ -672,6 +672,7 @@ impl WebApi {
         let (head, items) = if once {
             self.playlist_contents_with(id, true, playlist::contents)?
         } else {
+            // The existing path, unchanged (and it keeps playlist_contents in use).
             self.playlist_contents(id)?
         };
         let wanted = playlist_items::unknown_uris(&items, known);
