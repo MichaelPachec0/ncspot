@@ -137,6 +137,8 @@ pub struct InternalApiAreas {
     pub playlists: Option<bool>,
     /// Text search.
     pub search: Option<bool>,
+    /// Radio for the "similar" actions.
+    pub recommendations: Option<bool>,
 }
 
 /// Configuration for the lyrics feature.
