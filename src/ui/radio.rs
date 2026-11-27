@@ -489,6 +489,11 @@ mod tests {
         assert!(matches!(result, Ok(CommandResult::Consumed(None))));
         assert_eq!(view.library.writer.pending(), 1);
         assert!(view.library.writer.is_pending("37i9dQZF1E8NeHo7e0HSUA"));
+        assert_eq!(
+            crate::ui::playlist::drain_jobs(&view.library),
+            [(Some("37i9dQZF1E8NeHo7e0HSUA".into()), true)],
+            "the one job is a follow of that playlist"
+        );
     }
 
     #[test]

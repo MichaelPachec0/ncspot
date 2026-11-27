@@ -413,6 +413,25 @@ impl ViewExt for PlaylistView {
 }
 
 #[cfg(test)]
+/// Take every queued job off the writer, without sending anything (the run closure is
+/// the test's own): its playlist id and whether it is a follow.
+pub(crate) fn drain_jobs(library: &Library) -> Vec<(Option<String>, bool)> {
+    let mut jobs = Vec::new();
+    while library
+        .writer
+        .step(|job, _| {
+            jobs.push((
+                job.playlist_id.clone(),
+                matches!(job.kind, crate::playlist_writer::JobKind::Follow { .. }),
+            ));
+            true
+        })
+        .is_some()
+    {}
+    jobs
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{CACHE_VERSION, Config};
@@ -636,24 +655,6 @@ mod tests {
         view.on_command(&mut siv, cmd)
     }
 
-    /// Take every queued job off the writer, without sending anything (the run closure is
-    /// the test's own): its playlist id and whether it is a follow.
-    fn drain_jobs(library: &Library) -> Vec<(Option<String>, bool)> {
-        let mut jobs = Vec::new();
-        while library
-            .writer
-            .step(|job, _| {
-                jobs.push((
-                    job.playlist_id.clone(),
-                    matches!(job.kind, crate::playlist_writer::JobKind::Follow { .. }),
-                ));
-                true
-            })
-            .is_some()
-        {}
-        jobs
-    }
-
     #[test]
     fn save_view_refuses_while_the_library_syncs() {
         // Own and stored too: the sync check comes first.
@@ -699,6 +700,32 @@ mod tests {
             [(Some("p".into()), false)],
             "only the pin"
         );
+    }
+
+    #[test]
+    fn an_own_playlist_with_an_unknown_user_is_already_saved() {
+        // No known user: "me" is not recognized as the owner, so the stored copy answers.
+        let cfg = Config::new_for_test();
+        cfg.with_state_mut(|s| s.cache_version = CACHE_VERSION);
+        let ev = EventManager::new_for_test();
+        let spotify = Spotify::new_for_test(cfg.clone(), ev.clone());
+        let library = Library::new_for_test(ev, spotify.clone(), cfg.clone());
+        assert!(library.user_id.is_none());
+        *library.is_done.write() = true;
+        let mut playlist = owned_by("me", false);
+        playlist.name = "Mix".into();
+        playlist.snapshot_id = "s0".into();
+        playlist.tracks = Some(Vec::new());
+        *library.playlists.write() = vec![playlist.clone()];
+        let queue = Arc::new(Queue::new(spotify, cfg, library.clone()));
+        let mut view = PlaylistView::new(queue, library.clone(), &playlist);
+        assert_eq!(
+            save_view_check(&library, &view.playlist),
+            SaveView::AlreadySaved
+        );
+        let result = press(&mut view, &Command::SaveView);
+        assert_eq!(result.err().as_deref(), Some(SAVED_NOTE));
+        assert!(drain_jobs(&library).is_empty(), "nothing queued");
     }
 
     #[test]
