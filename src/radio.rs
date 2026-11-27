@@ -451,7 +451,7 @@ pub(crate) mod fake {
         }
     }
 
-    // A fetch thread owns the fake (Task 7), so it must stay `Send`.
+    // A fetch thread owns the fake, so it must stay `Send`.
     const _: fn() = || {
         fn is_send<T: Send>() {}
         is_send::<FakeCalls>();

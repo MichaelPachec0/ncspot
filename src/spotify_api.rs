@@ -440,6 +440,19 @@ impl WebApi {
         self.run_internal_with(area, false, 0, false, internal)
     }
 
+    /// A seed or station call on `uri`: sent once and not counted by itself (see
+    /// [WebApi::run_internal_once_uncounted]).
+    fn radio_call<T, F, Fut>(&self, uri: &str, call: F) -> Result<T, InternalError>
+    where
+        F: Fn(Session, String) -> Fut,
+        Fut: Future<Output = Result<T, InternalError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.run_internal_once_uncounted(Area::Recommendations, |session| {
+            call(session, uri.to_string())
+        })
+    }
+
     /// Like [Self::run_internal] for calls only the search Top tab needs: no waiting for a
     /// rate-limit window (an open window or a rate-limit answer fails at once with
     /// `RateLimited`), and one more send after [STRAY_RETRY_PAUSE] on a transient failure.
@@ -1961,15 +1974,11 @@ impl RadioCalls for WebApi {
     }
 
     fn seed(&self, seed_uri: &str) -> Result<Option<String>, InternalError> {
-        self.run_internal_once_uncounted(Area::Recommendations, |session| {
-            radio::radio_playlist(session, seed_uri.to_string())
-        })
+        self.radio_call(seed_uri, radio::radio_playlist)
     }
 
     fn station(&self, playlist_uri: &str) -> Result<Vec<String>, InternalError> {
-        self.run_internal_once_uncounted(Area::Recommendations, |session| {
-            radio::station(session, playlist_uri.to_string())
-        })
+        self.radio_call(playlist_uri, radio::station)
     }
 
     fn read(&self, playlist_id: &str) -> Result<(Head, Vec<Playable>), InternalError> {
@@ -2561,6 +2570,46 @@ mod test {
         assert!(uris_to_fetch(&items(201), &known, Some(200)).is_empty());
         assert_eq!(uris_to_fetch(&items(200), &known, Some(200)).len(), 200);
         assert_eq!(uris_to_fetch(&items(201), &known, None).len(), 201);
+    }
+
+    /// The seed and station calls of `impl RadioCalls for WebApi` go through `radio_call`
+    /// (the read and the lookup through `playlist_playables_once` and `tracks_once`, pinned by
+    /// the tests around this one): a transient error is not sent again, a rate limit is not
+    /// waited for, and a success counts nothing.
+    #[test]
+    fn a_radio_call_is_sent_once_and_uncounted() {
+        use std::sync::atomic::AtomicUsize;
+        let api = api_with_unconnected_session();
+        for answer in [
+            InternalError::Transient("timeout".into()),
+            InternalError::RateLimited,
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counted = calls.clone();
+            let sent = answer.clone();
+            let result: Result<u8, _> = api.radio_call(
+                "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+                move |_session, uri| {
+                    assert_eq!(uri, "spotify:track:4uLU6hMCjMI75M1A2tKUQC");
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let sent = sent.clone();
+                    async move { Err(sent) }
+                },
+            );
+            assert_eq!(result, Err(answer.clone()));
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{answer:?}");
+        }
+        // A fresh client: the rate limit above opened a window on this one.
+        let api = api_with_unconnected_session();
+        let result: Result<u8, _> = api
+            .radio_call("spotify:track:4uLU6hMCjMI75M1A2tKUQC", |_s, _u| async {
+                Ok::<u8, InternalError>(1)
+            });
+        assert_eq!(result, Ok(1));
+        assert_eq!(
+            api.area_counts(Area::Recommendations),
+            AreaCounts::default()
+        );
     }
 
     #[test]
