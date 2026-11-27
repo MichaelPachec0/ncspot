@@ -857,13 +857,15 @@ class RadioScenarioTest(unittest.TestCase):
     """The radio scenarios against fake dumps: no ncspot, no login."""
 
     @staticmethod
-    def d(view="radio", state="playlist", title="Chill Mix", tab="Tracks", rows=30, rec=0, plays=0, web=0, latched=False, throttled=None, fallback=0):
+    def d(view="radio", state="playlist", title="Chill Mix", tab=None, rows=30, rec=0, plays=0, web=0, latched=False, throttled=None, fallback=0):
+        # The shape a live run dumps for a radio view: no tab bar, so `tab` is null and the
+        # one tab is unnamed.
         return {
             "view": view,
             "state": state,
             "title": title,
             "tab": tab,
-            "tabs": [{"name": "Tracks", "rows": rows, "busy": False}],
+            "tabs": [{"name": "", "rows": rows, "busy": False}],
             "throttled": throttled or {},
             "areas": {
                 "recommendations": {"internal_ok": rec, "fallback": fallback, "latched": latched},

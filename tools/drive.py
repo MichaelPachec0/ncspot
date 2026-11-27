@@ -1139,7 +1139,8 @@ def sc_radio(inst, args):
     d = _similar(inst, args, ["internal"])
     blocked_if_throttled(d, ["internal"])
     _radio_state(d, "playlist", "radio")
-    rows = tab(d, d["tab"])["rows"] if d.get("tab") else 0
+    # A playlist view has no tab bar: the dump carries `tab: null` and one unnamed tab.
+    rows = sum(t["rows"] for t in d["tabs"])
     expect(rows > 0, "radio: rows present", rows)
     expect(not d["title"].startswith("Similar to"), "radio: a title that is not 'Similar to'", "a 'Similar to' title")
     m = area_delta(inst, d, "recommendations")
