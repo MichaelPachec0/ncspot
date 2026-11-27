@@ -23,7 +23,6 @@ use crate::model::playlist::Playlist;
 use crate::model::track::Track;
 
 /// What a fetch ended with. Views read it with `Attached::outcome`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Playlist(Playlist),
@@ -65,7 +64,6 @@ pub struct Attached {
 
 impl Attached {
     /// The outcome once the fetch has ended with one, else `None`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn outcome(&self) -> Option<Outcome> {
         self.slot.lock().outcome.clone()
     }
@@ -81,7 +79,6 @@ impl Attached {
 /// unwinding (the fetch panicked; a panic in `redraw` there is caught). If the thread
 /// cannot be spawned, the outcome is `Failed` and `redraw` is not called at all: the
 /// returned view reads `Failed` on its first draw.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn open(
     registry: &Registry,
     key: Option<String>,
@@ -252,7 +249,6 @@ impl Drop for Attached {
 }
 
 /// The registry used by the app. Tests use their own `Registry::new()`.
-#[allow(dead_code)]
 pub fn registry() -> Registry {
     static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
     REGISTRY.clone()

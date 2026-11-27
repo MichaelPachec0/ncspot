@@ -51,6 +51,8 @@ pub struct TabState {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HarnessState {
     pub view: String,
+    /// For view `radio`: `loading`, `playlist`, `tracks` or `empty`; `None` for other views.
+    pub state: Option<String>,
     /// Name of the selected tab, for tabbed views.
     pub tab: Option<String>,
     pub tabs: Vec<TabState>,
@@ -80,6 +82,8 @@ pub struct Dump {
     /// Increases on every dump, so a reader can tell a fresh file from a stale one.
     pub seq: u64,
     pub view: Option<String>,
+    /// The view's own state (see [HarnessState::state]).
+    pub state: Option<String>,
     pub title: String,
     pub tab: Option<String>,
     pub tabs: Vec<TabState>,
@@ -220,13 +224,14 @@ pub fn build_dump(
     let limited = api.rate_limit_status();
     let throttled = |label: ClientLabel| limited.iter().any(|(l, _)| *l == label);
     let title = dump_title(state.as_ref().map(|s| s.view.as_str()), title);
-    let (view, tab, tabs) = match state {
-        Some(state) => (Some(state.view), state.tab, state.tabs),
-        None => (None, None, Vec::new()),
+    let (view, view_state, tab, tabs) = match state {
+        Some(state) => (Some(state.view), state.state, state.tab, state.tabs),
+        None => (None, None, None, Vec::new()),
     };
     Dump {
         seq: SEQ.fetch_add(1, Ordering::Relaxed) + 1,
         view,
+        state: view_state,
         title,
         tab,
         tabs,
@@ -851,6 +856,7 @@ mod tests {
         Dump {
             seq: 7,
             view: Some("album".into()),
+            state: None,
             title: "T".into(),
             tab: Some("Tracks".into()),
             tabs: vec![TabState {
@@ -935,7 +941,44 @@ mod tests {
         let json = serde_json::to_string(&sample()).unwrap();
         assert_eq!(
             json,
-            r#"{"seq":7,"view":"album","title":"T","tab":"Tracks","tabs":[{"name":"Tracks","rows":12,"playable":11,"max":12,"busy":false}],"in_flight":0,"pending_writes":0,"item_write":null,"quiet_ms":850,"error":null,"areas":{"metadata":{"internal_ok":14,"fallback":0,"latched":false},"library":{"internal_ok":3,"fallback":0,"latched":false},"playlists":{"internal_ok":5,"fallback":1,"latched":false},"search":{"internal_ok":2,"fallback":0,"latched":false},"recommendations":{"internal_ok":0,"fallback":0,"latched":false}},"web":{"shared":0,"personal":2},"throttled":{"shared":false,"personal":false,"internal":false},"library_done":true,"playlists":{"stored":9,"layout":8,"last_test_len":3,"last_test_order":"ABC","last_test_renamed":false,"sync_ms":60000,"library_sync_ms":61000},"player":{"status":"playing","position_ms":1200},"session":{"valid":true,"reconnects":1},"queue":{"len":3,"distinct":3,"current":1,"shuffle":true,"order":[1,2,0]},"test_playlists":[]}"#
+            r#"{"seq":7,"view":"album","state":null,"title":"T","tab":"Tracks","tabs":[{"name":"Tracks","rows":12,"playable":11,"max":12,"busy":false}],"in_flight":0,"pending_writes":0,"item_write":null,"quiet_ms":850,"error":null,"areas":{"metadata":{"internal_ok":14,"fallback":0,"latched":false},"library":{"internal_ok":3,"fallback":0,"latched":false},"playlists":{"internal_ok":5,"fallback":1,"latched":false},"search":{"internal_ok":2,"fallback":0,"latched":false},"recommendations":{"internal_ok":0,"fallback":0,"latched":false}},"web":{"shared":0,"personal":2},"throttled":{"shared":false,"personal":false,"internal":false},"library_done":true,"playlists":{"stored":9,"layout":8,"last_test_len":3,"last_test_order":"ABC","last_test_renamed":false,"sync_ms":60000,"library_sync_ms":61000},"player":{"status":"playing","position_ms":1200},"session":{"valid":true,"reconnects":1},"queue":{"len":3,"distinct":3,"current":1,"shuffle":true,"order":[1,2,0]},"test_playlists":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_radio_dump_carries_its_state_after_the_view() {
+        let cfg = crate::config::Config::new_for_test();
+        let spotify = Spotify::new_for_test(cfg, crate::events::EventManager::new_for_test());
+        let counts = PlaylistCounts {
+            stored: 0,
+            layout: 0,
+            last_test_len: None,
+            last_test_order: None,
+            last_test_renamed: None,
+            sync_ms: None,
+            library_sync_ms: None,
+        };
+        let state = HarnessState {
+            view: "radio".into(),
+            state: Some("loading".into()),
+            tab: None,
+            tabs: Vec::new(),
+        };
+        let dump = build_dump(
+            "Radio".into(),
+            Some(state),
+            None,
+            &spotify,
+            false,
+            counts,
+            0,
+        );
+        assert_eq!(dump.view.as_deref(), Some("radio"));
+        assert_eq!(dump.state.as_deref(), Some("loading"));
+        let json = serde_json::to_string(&dump).unwrap();
+        assert!(
+            json.contains(r#""view":"radio","state":"loading","title":"Radio""#),
+            "{json}"
         );
     }
 
@@ -1007,6 +1050,7 @@ mod tests {
         assert_eq!(first.playlists, counts);
         assert!(first.test_playlists.is_empty());
         assert_eq!(first.view, None);
+        assert_eq!(first.state, None);
         assert!(first.tabs.is_empty());
         assert_eq!(first.web, WebCalls::default());
         assert!(!first.throttled.shared && !first.throttled.personal && !first.throttled.internal);

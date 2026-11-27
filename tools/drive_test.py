@@ -687,6 +687,7 @@ class SearchScenarioTest(unittest.TestCase):
             tabs.insert(top_at, {"name": "Top", "rows": top_rows})
         return {
             "view": "search",
+            "state": None,
             "title": title,
             "tab": tab,
             "tabs": tabs,

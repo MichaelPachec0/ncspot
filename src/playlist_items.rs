@@ -52,7 +52,6 @@ pub fn placeholder(uri: &str) -> Playable {
 /// Whether `p` is what [placeholder] builds: its fixed title, no artists, no duration, album or
 /// url, not local and not playable. A local file and a real track that is merely unplayable are
 /// not placeholders.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_placeholder(p: &Playable) -> bool {
     match p {
         Playable::Track(track) => {

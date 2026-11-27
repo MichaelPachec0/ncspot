@@ -678,6 +678,7 @@ impl<I: ListItem + Clone> ViewExt for ListView<I> {
         let content = self.content.read();
         Some(crate::harness::HarnessState {
             view: "list".into(),
+            state: None,
             tab: None,
             tabs: vec![tab_state(
                 &self.title,

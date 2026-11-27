@@ -13,7 +13,6 @@ use super::error::{InternalError, classify};
 const STATION_COUNT: usize = 50;
 
 /// Whether `uri` is a seed the radio calls can send (librespot accepts the uri).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn seed_is_valid(uri: &str) -> bool {
     SpotifyUri::from_uri(uri).is_ok()
 }
@@ -41,7 +40,6 @@ fn object(body: &[u8], what: &str) -> Result<serde_json::Map<String, Value>, Int
 }
 
 /// The id of the radio playlist the seed call's reply names, if any.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_seed_reply(body: &[u8]) -> Result<Option<String>, InternalError> {
     let map = object(body, "radio seed reply")?;
     let items = match map.get("mediaItems") {
@@ -71,7 +69,6 @@ pub fn parse_seed_reply(body: &[u8]) -> Result<Option<String>, InternalError> {
 }
 
 /// The track uris of a station reply, in order, duplicates dropped.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_station_reply(body: &[u8]) -> Result<Vec<String>, InternalError> {
     let map = object(body, "radio station reply")?;
     let tracks = match map.get("tracks") {
@@ -95,7 +92,6 @@ pub fn parse_station_reply(body: &[u8]) -> Result<Vec<String>, InternalError> {
 
 /// The radio playlist id for a seed uri, `None` when the reply names none. A seed that does
 /// not parse does not exist.
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn radio_playlist(
     session: Session,
     seed_uri: String,
@@ -111,7 +107,6 @@ pub async fn radio_playlist(
 }
 
 /// The track uris of the station of a playlist.
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn station(session: Session, playlist_uri: String) -> Result<Vec<String>, InternalError> {
     debug!("radio station call");
     let bytes = session

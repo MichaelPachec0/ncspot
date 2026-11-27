@@ -1,4 +1,3 @@
-use parking_lot::RwLock;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,10 +17,11 @@ use crate::model::playable::Playable;
 use crate::model::track::Track;
 use crate::playlist_edit::{self, EditError};
 use crate::queue::Queue;
-use crate::radio::WebSimilar;
+use crate::radio::{self, Seed, WebSimilar};
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
-use crate::ui::{listview::ListView, playlist::PlaylistView};
+use crate::ui::playlist::PlaylistView;
+use crate::ui::radio::RadioView;
 use crate::{command::SortDirection, command::SortKey, library::Library};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -392,6 +392,15 @@ impl Playlist {
         }
     }
 
+    /// What "similar" starts from: the playlist's station, shown under the title the Web
+    /// function gives its tracks.
+    pub(crate) fn radio_seed(&self) -> Option<Seed> {
+        Some(Seed::Station {
+            uri: format!("spotify:playlist:{}", self.id),
+            title: format!("Similar to Tracks in \"{}\"", self.name),
+        })
+    }
+
     /// The Web API recommendations seeded by this playlist's tracks, as data. Loads the
     /// tracks first.
     pub(crate) fn web_similar(&mut self, spotify: &Spotify) -> WebSimilar {
@@ -575,18 +584,11 @@ impl ListItem for Playlist {
         queue: Arc<Queue>,
         library: Arc<Library>,
     ) -> Option<Box<dyn ViewExt>> {
-        match self.web_similar(&queue.get_spotify()) {
-            WebSimilar::Tracks { title, tracks } => Some(
-                ListView::new(
-                    Arc::new(RwLock::new(tracks)),
-                    queue.clone(),
-                    library.clone(),
-                )
-                .with_title(&title)
-                .into_boxed_view_ext(),
-            ),
-            _ => None,
-        }
+        let seed = self.radio_seed()?;
+        let mut item = self.clone();
+        let spotify = queue.get_spotify();
+        let attached = radio::fetch(&queue, &library, seed, move || item.web_similar(&spotify));
+        Some(RadioView::new(queue, library, attached).into_boxed_view_ext())
     }
 
     fn share_url(&self) -> Option<String> {
@@ -788,5 +790,22 @@ mod tests {
             p.web_similar(&spotify),
             crate::radio::WebSimilar::Failed
         ));
+    }
+
+    #[test]
+    fn each_item_kind_gives_its_seed() {
+        use crate::radio::Seed;
+        let p = Playlist {
+            id: "37i9dQZF1DXcBWIGoYBM5M".into(),
+            name: "Today's Top Hits".into(),
+            ..unknown()
+        };
+        assert_eq!(
+            p.radio_seed(),
+            Some(Seed::Station {
+                uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M".into(),
+                title: "Similar to Tracks in \"Today's Top Hits\"".into(),
+            })
+        );
     }
 }

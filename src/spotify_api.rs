@@ -427,7 +427,6 @@ impl WebApi {
 
     /// Like [Self::run_internal_once] but a success is not counted as `internal_ok`: for
     /// callers that count once they know the answer was usable (see [Self::count_internal_ok]).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn run_internal_once_uncounted<T, F, Fut>(
         &self,
         area: Area,
@@ -696,7 +695,6 @@ impl WebApi {
     /// Like [Self::playlist_playables_at] with nothing known, every internal call (the
     /// contents read and each track and episode batch) sent once (see
     /// [Self::run_internal_once]).
-    #[allow(dead_code)]
     pub(crate) fn playlist_playables_once(
         &self,
         id: &str,
@@ -793,7 +791,6 @@ impl WebApi {
     }
 
     /// Like [Self::tracks_in] with each batch sent once (see [Self::run_internal_once]).
-    #[allow(dead_code)]
     pub(crate) fn tracks_once(
         &self,
         area: Area,

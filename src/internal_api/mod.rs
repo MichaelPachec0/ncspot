@@ -105,7 +105,6 @@ pub enum Area {
     /// Text search.
     Search,
     /// Radio for the "similar" actions.
-    #[cfg_attr(not(test), allow(dead_code))]
     Recommendations,
 }
 

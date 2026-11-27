@@ -1,4 +1,3 @@
-use parking_lot::RwLock;
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,10 +13,10 @@ use crate::model::album::Album;
 use crate::model::artist::Artist;
 use crate::model::playable::Playable;
 use crate::queue::Queue;
-use crate::radio::WebSimilar;
+use crate::radio::{self, Seed, WebSimilar};
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
-use crate::ui::listview::ListView;
+use crate::ui::radio::RadioView;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Track {
@@ -81,6 +80,12 @@ impl Track {
 
     pub fn duration_str(&self) -> String {
         ms_to_hms(self.duration)
+    }
+
+    /// What "similar" starts from: the track's radio playlist; nothing without an id.
+    pub(crate) fn radio_seed(&self) -> Option<Seed> {
+        self.id.as_ref()?;
+        Some(Seed::RadioPlaylist(self.uri.clone()))
     }
 
     /// The Web API recommendations seeded by this track, as data.
@@ -294,18 +299,11 @@ impl ListItem for Track {
         queue: Arc<Queue>,
         library: Arc<Library>,
     ) -> Option<Box<dyn ViewExt>> {
-        match self.web_similar(&queue.get_spotify()) {
-            WebSimilar::Tracks { title, tracks } => Some(
-                ListView::new(
-                    Arc::new(RwLock::new(tracks)),
-                    queue.clone(),
-                    library.clone(),
-                )
-                .with_title(&title)
-                .into_boxed_view_ext(),
-            ),
-            _ => None,
-        }
+        let seed = self.radio_seed()?;
+        let mut item = self.clone();
+        let spotify = queue.get_spotify();
+        let attached = radio::fetch(&queue, &library, seed, move || item.web_similar(&spotify));
+        Some(RadioView::new(queue, library, attached).into_boxed_view_ext())
     }
 
     fn share_url(&self) -> Option<String> {
@@ -418,5 +416,22 @@ mod tests {
         };
         // No token in the test Spotify: the Web call fails before it is sent.
         assert!(matches!(t.web_similar(&spotify()), WebSimilar::Failed));
+    }
+
+    #[test]
+    fn each_item_kind_gives_its_seed() {
+        use crate::radio::Seed;
+        let with_id = crate::save_log::test_items::track("4uLU6hMCjMI75M1A2tKUQC", &[]);
+        assert_eq!(
+            with_id.radio_seed(),
+            Some(Seed::RadioPlaylist(
+                "spotify:track:4uLU6hMCjMI75M1A2tKUQC".into()
+            ))
+        );
+        let without_id = Track {
+            id: None,
+            ..with_id
+        };
+        assert_eq!(without_id.radio_seed(), None);
     }
 }

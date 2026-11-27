@@ -1,4 +1,3 @@
-use parking_lot::RwLock;
 use rand::{rng, seq::IteratorRandom};
 use rspotify::model::Id;
 use std::fmt;
@@ -13,10 +12,11 @@ use crate::model::artist::Artist;
 use crate::model::playable::Playable;
 use crate::model::track::Track;
 use crate::queue::Queue;
-use crate::radio::WebSimilar;
+use crate::radio::{self, Seed, WebSimilar};
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
-use crate::ui::{album::AlbumView, listview::ListView};
+use crate::ui::album::AlbumView;
+use crate::ui::radio::RadioView;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Album {
@@ -94,6 +94,15 @@ impl Album {
                 self.tracks = Some(collected_tracks);
             }
         }
+    }
+
+    /// What "similar" starts from: the album's radio playlist; without an id, the Web
+    /// function alone (it can still seed from loaded tracks).
+    pub(crate) fn radio_seed(&self) -> Option<Seed> {
+        Some(match &self.id {
+            Some(id) => Seed::RadioPlaylist(format!("spotify:album:{id}")),
+            None => Seed::WebOnly,
+        })
     }
 
     /// The Web API recommendations seeded by this album, as data. Loads all tracks first.
@@ -313,18 +322,11 @@ impl ListItem for Album {
         queue: Arc<Queue>,
         library: Arc<Library>,
     ) -> Option<Box<dyn ViewExt>> {
-        match self.web_similar(&queue.get_spotify()) {
-            WebSimilar::Tracks { title, tracks } => Some(
-                ListView::new(
-                    Arc::new(RwLock::new(tracks)),
-                    queue.clone(),
-                    library.clone(),
-                )
-                .with_title(&title)
-                .into_boxed_view_ext(),
-            ),
-            _ => None,
-        }
+        let seed = self.radio_seed()?;
+        let mut item = self.clone();
+        let spotify = queue.get_spotify();
+        let attached = radio::fetch(&queue, &library, seed, move || item.web_similar(&spotify));
+        Some(RadioView::new(queue, library, attached).into_boxed_view_ext())
     }
 
     fn share_url(&self) -> Option<String> {
@@ -393,5 +395,19 @@ mod tests {
         a.artist_ids = vec!["4Z8W4fKeB5YxbusRsdQVPb".into()];
         a.tracks = Some(Vec::new());
         assert!(matches!(a.web_similar(&spotify()), WebSimilar::Nothing));
+    }
+
+    #[test]
+    fn each_item_kind_gives_its_seed() {
+        use crate::radio::Seed;
+        let mut a = Album::default_for_test("Al");
+        assert_eq!(a.radio_seed(), Some(Seed::WebOnly));
+        a.id = Some("4aawyAB9vmqN3uQ7FjRGTy".into());
+        assert_eq!(
+            a.radio_seed(),
+            Some(Seed::RadioPlaylist(
+                "spotify:album:4aawyAB9vmqN3uQ7FjRGTy".into()
+            ))
+        );
     }
 }

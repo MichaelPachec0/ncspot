@@ -110,7 +110,6 @@ pub struct NoWaits {
 
 impl NoWaits {
     /// Mark the current thread as "no waits" until the returned guard drops.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn enter() -> Self {
         let outer = NO_WAITS.with(|mark| mark.replace(true));
         Self { outer }
