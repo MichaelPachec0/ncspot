@@ -1785,8 +1785,16 @@ mod fetch_tests {
     #[test]
     fn a_second_fetch_of_the_same_seed_joins_the_first() {
         let registry = Registry::new();
+        let head = Head {
+            revision: b"rev".to_vec(),
+            snapshot_id: "cmV2".into(),
+            length: Some(1),
+            name: Some("Song Radio".into()),
+        };
         let (_fake, calls, gate) = gated(
-            FakeCalls::new().seed_answer(Err(InternalError::RateLimited)),
+            FakeCalls::new()
+                .seed_answer(Ok(Some(RADIO_ID.into())))
+                .read_answer(Ok((head, vec![Playable::Track(track(T1, &[]))]))),
             "seed",
         );
         let (web_a, _ran_a) = web(web_tracks());
@@ -1799,7 +1807,7 @@ mod fetch_tests {
             redraw,
         );
 
-        // Nothing scripted: a second fetch would panic on its first call.
+        // Nothing scripted: a second fetch would panic on its first call and end as failed.
         let (second_fake, second_calls) = shared(FakeCalls::new());
         let (web_b, ran_b) = web(web_tracks());
         let (redraw_b, _redrawn_b) = redraw_signal();
@@ -1810,12 +1818,47 @@ mod fetch_tests {
             web_b,
             redraw_b,
         );
-        assert!(never_ran(&ran_b), "the second fetch was never started");
-        assert!(second_fake.asked().is_empty());
 
         gate.send(()).unwrap();
         ended(&redrawn);
-        assert_eq!(describe(a.outcome()), "failed");
+        assert_eq!(describe(a.outcome()), format!("playlist {RADIO_ID}"));
+        assert_eq!(describe(b.outcome()), format!("playlist {RADIO_ID}"));
+        assert!(never_ran(&ran_b), "the second Web function was never used");
+        assert!(second_fake.asked().is_empty() && second_fake.calls().is_empty());
+    }
+
+    /// Two fetches of `seed` on one registry: the first one's Web function holds on until
+    /// the second fetch has started. Each must run its own Web function and keep its own
+    /// outcome.
+    fn two_unregistered_fetches(seed: impl Fn() -> Seed) {
+        let registry = Registry::new();
+        let (entered, entered_rx) = mpsc::channel();
+        let (gate, gate_rx) = mpsc::channel::<()>();
+        let first = move || {
+            entered.send(()).unwrap();
+            gate_rx.recv_timeout(WAIT).expect("gate never opened");
+            WebSimilar::Nothing
+        };
+        let (redraw_a, redrawn_a) = redraw_signal();
+        let a = fetch_with(&registry, FakeCalls::new(), seed(), first, redraw_a);
+        // The first fetch is inside its Web function (and holds the Web step).
+        entered_rx.recv_timeout(WAIT).unwrap();
+
+        let (second, ran_b) = web(WebSimilar::Failed);
+        let (redraw_b, redrawn_b) = redraw_signal();
+        let b = fetch_with(&registry, FakeCalls::new(), seed(), second, redraw_b);
+        // The second Web function waits for the Web step; opening the gate frees it.
+        gate.send(()).unwrap();
+        ended(&redrawn_a);
+        ended(&redrawn_b);
+        assert_eq!(ran_b.try_recv(), Ok(false), "the second Web function ran");
+        assert_eq!(describe(a.outcome()), "nothing");
         assert_eq!(describe(b.outcome()), "failed");
+    }
+
+    #[test]
+    fn unregistered_seeds_do_not_join() {
+        two_unregistered_fetches(|| Seed::WebOnly);
+        two_unregistered_fetches(|| Seed::RadioPlaylist("spotify:track:short".into()));
     }
 }

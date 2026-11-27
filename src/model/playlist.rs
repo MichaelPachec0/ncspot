@@ -48,6 +48,11 @@ pub struct Playlist {
     pub web_loaded: bool,
 }
 
+/// The title of the view that shows the tracks similar to playlist `name`.
+fn similar_title(name: &str) -> String {
+    format!("Similar to Tracks in \"{name}\"")
+}
+
 impl Playlist {
     /// Load the tracks if they are not loaded yet; a loaded copy whose snapshot was cleared is
     /// reloaded instead when the internal API can (see [playlist_edit::reload_cleared]).
@@ -397,7 +402,7 @@ impl Playlist {
     pub(crate) fn radio_seed(&self) -> Option<Seed> {
         Some(Seed::Station {
             uri: format!("spotify:playlist:{}", self.id),
-            title: format!("Similar to Tracks in \"{}\"", self.name),
+            title: similar_title(&self.name),
         })
     }
 
@@ -430,7 +435,7 @@ impl Playlist {
             Err(_) => WebSimilar::Failed,
             Ok(r) if r.tracks.is_empty() => WebSimilar::Nothing,
             Ok(r) => WebSimilar::Tracks {
-                title: format!("Similar to Tracks in \"{}\"", self.name),
+                title: similar_title(&self.name),
                 tracks: r.tracks.iter().map(Track::from).collect(),
             },
         }

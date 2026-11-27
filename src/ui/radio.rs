@@ -275,7 +275,8 @@ mod tests {
             &Registry::new(),
             None,
             move |_wanted: &dyn Fn() -> bool| {
-                gate_rx.recv_timeout(WAIT).expect("gate never opened");
+                // A test that never opens the gate drops it: end quietly then.
+                let _ = gate_rx.recv_timeout(WAIT);
                 Some(outcome)
             },
             move || {
