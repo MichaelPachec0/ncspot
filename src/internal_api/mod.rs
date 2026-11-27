@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod pathfinder;
 pub mod playlist;
 pub mod playlist_write;
+pub mod radio;
 pub mod search;
 
 #[cfg(test)]

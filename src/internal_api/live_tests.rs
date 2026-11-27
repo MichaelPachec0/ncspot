@@ -729,3 +729,40 @@ fn search_bogus_override_hash_is_skipped() {
         );
     });
 }
+
+#[test]
+#[ignore = "needs cached librespot credentials and network"]
+fn radio_calls_answer_live() {
+    use super::{playlist, radio};
+    use std::time::Duration;
+    with_session(|rt, s| {
+        let id = rt
+            .block_on(radio::radio_playlist(
+                s.clone(),
+                format!("spotify:track:{TRACK}"),
+            ))
+            .expect("seed call")
+            .expect("the seed call names a playlist");
+        std::thread::sleep(Duration::from_secs(8));
+        let (head, items) = rt
+            .block_on(playlist::contents(s.clone(), id))
+            .expect("radio playlist contents");
+        assert!(
+            head.name.as_deref().is_some_and(|n| !n.is_empty()),
+            "a name"
+        );
+        assert!(!head.revision.is_empty(), "a revision");
+        assert!(
+            items.iter().any(|i| i.uri.starts_with("spotify:track:")),
+            "at least one track item"
+        );
+        std::thread::sleep(Duration::from_secs(8));
+        let tracks = rt
+            .block_on(radio::station(
+                s,
+                "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M".into(),
+            ))
+            .expect("station call");
+        assert!(!tracks.is_empty(), "station tracks");
+    });
+}
