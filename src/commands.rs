@@ -379,6 +379,7 @@ impl CommandManager {
             | Command::Play
             | Command::Save
             | Command::SaveQueue
+            | Command::SaveView
             | Command::Add
             | Command::Delete
             | Command::Focus(_)
@@ -404,15 +405,13 @@ impl CommandManager {
             | Command::JukeboxSeekToBeat
             | Command::JukeboxSettings
             | Command::JukeboxGraphics
-            | Command::JukeboxSongSettings => Err(format!(
-                "The command \"{}\" is unsupported in this view",
-                cmd.basename()
-            )),
+            | Command::JukeboxSongSettings => {
+                Err(unsupported_here(cmd).expect("an unsupported command has a text"))
+            }
             #[cfg(feature = "share_clipboard")]
-            Command::Share(_) => Err(format!(
-                "The command \"{}\" is unsupported in this view",
-                cmd.basename()
-            )),
+            Command::Share(_) | Command::ShareView => {
+                Err(unsupported_here(cmd).expect("an unsupported command has a text"))
+            }
             #[cfg(feature = "harness")]
             Command::Harness(crate::command::HarnessCommand::Dump(path)) => {
                 // Read before this command's own result replaces the last error.
@@ -729,6 +728,7 @@ impl CommandManager {
         kb.insert("Shift+n".into(), vec![Command::Jump(JumpMode::Previous)]);
         kb.insert("s".into(), vec![Command::Save]);
         kb.insert("Ctrl+s".into(), vec![Command::SaveQueue]);
+        kb.insert("Shift+v".into(), vec![Command::SaveView]);
         kb.insert("d".into(), vec![Command::Delete]);
         kb.insert(
             "f".into(),
@@ -758,6 +758,7 @@ impl CommandManager {
         {
             kb.insert("x".into(), vec![Command::Share(TargetMode::Selected)]);
             kb.insert("Shift+x".into(), vec![Command::Share(TargetMode::Current)]);
+            kb.insert("Alt+v".into(), vec![Command::ShareView]);
         }
 
         kb.insert("F1".into(), vec![Command::Focus("queue".into())]);
@@ -944,10 +945,97 @@ impl CommandManager {
     }
 }
 
+/// The error text for a command no view handles, or `None` for a command that
+/// is handled elsewhere. Kept apart from `CommandManager` so it can be tested.
+pub(crate) fn unsupported_here(cmd: &Command) -> Option<String> {
+    let unsupported = match cmd {
+        Command::Queue
+        | Command::PlayNext
+        | Command::Play
+        | Command::Save
+        | Command::SaveQueue
+        | Command::SaveView
+        | Command::Add
+        | Command::Delete
+        | Command::Focus(_)
+        | Command::Back
+        | Command::Open(_)
+        | Command::Goto(_)
+        | Command::Move(_, _)
+        | Command::Shift(_, _)
+        | Command::Jump(_)
+        | Command::Insert(_)
+        | Command::ShowRecommendations(_)
+        | Command::Sort(_, _)
+        | Command::LyricsScrollUp
+        | Command::LyricsScrollDown
+        | Command::LyricsOffset(_)
+        | Command::LyricsProviderCycle
+        | Command::LyricsRefetch
+        | Command::LyricsCopyLine
+        | Command::LyricsCopyAll
+        | Command::LyricsSeek
+        | Command::JukeboxViewCycle
+        | Command::JukeboxBounce
+        | Command::JukeboxSeekToBeat
+        | Command::JukeboxSettings
+        | Command::JukeboxGraphics
+        | Command::JukeboxSongSettings => true,
+        #[cfg(feature = "share_clipboard")]
+        Command::Share(_) | Command::ShareView => true,
+        _ => false,
+    };
+    unsupported.then(|| {
+        format!(
+            "The command \"{}\" is unsupported in this view",
+            cmd.basename()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommandManager, MAX_COUNT, accumulate_count};
+    use super::{CommandManager, MAX_COUNT, accumulate_count, unsupported_here};
     use crate::command::Command;
+
+    #[test]
+    fn shift_v_and_alt_v_are_bound_by_default() {
+        let kb = CommandManager::default_keybindings();
+        assert!(matches!(
+            kb.get("Shift+v").map(Vec::as_slice),
+            Some([Command::SaveView])
+        ));
+        assert_eq!(
+            CommandManager::parse_keybinding("Shift+v"),
+            Some(cursive::event::Event::Char('V'))
+        );
+        #[cfg(feature = "share_clipboard")]
+        {
+            assert!(matches!(
+                kb.get("Alt+v").map(Vec::as_slice),
+                Some([Command::ShareView])
+            ));
+            assert_eq!(
+                CommandManager::parse_keybinding("Alt+v"),
+                Some(cursive::event::Event::AltChar('v'))
+            );
+        }
+    }
+
+    #[cfg(not(feature = "share_clipboard"))]
+    #[test]
+    fn there_is_no_alt_v_binding_without_share() {
+        assert!(!CommandManager::default_keybindings().contains_key("Alt+v"));
+    }
+
+    #[test]
+    fn a_view_without_support_says_unsupported() {
+        assert_eq!(
+            unsupported_here(&Command::SaveView),
+            Some("The command \"save view\" is unsupported in this view".into())
+        );
+        assert_eq!(unsupported_here(&Command::Noop), None);
+    }
 
     #[test]
     fn u_updates_the_tab_and_shift_u_the_whole_library() {

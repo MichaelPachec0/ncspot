@@ -20,6 +20,7 @@ const UPDATE_TAB_CMD: &str = "update tab";
 const SAVE_CMD: &str = "save";
 const SAVE_CURRENT_CMD: &str = "save current";
 const SAVE_QUEUE_CMD: &str = "save queue";
+const SAVE_VIEW_CMD: &str = "save view";
 const ADD: &str = "add";
 const ADD_CURRENT_CMD: &str = "add current";
 const DELETE_CMD: &str = "delete";
@@ -33,6 +34,8 @@ const REPEAT_CMD: &str = "repeat";
 const SHUFFLE_CMD: &str = "shuffle";
 #[cfg(feature = "share_clipboard")]
 const SHARE_CMD: &str = "share";
+#[cfg(feature = "share_clipboard")]
+const SHARE_VIEW_CMD: &str = "share view";
 const BACK_CMD: &str = "back";
 const OPEN_CMD: &str = "open";
 const GOTO_CMD: &str = "goto";
@@ -87,6 +90,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     SAVE_CMD,
     SAVE_CURRENT_CMD,
     SAVE_QUEUE_CMD,
+    SAVE_VIEW_CMD,
     ADD,
     ADD_CURRENT_CMD,
     DELETE_CMD,
@@ -100,6 +104,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     SHUFFLE_CMD,
     #[cfg(feature = "share_clipboard")]
     SHARE_CMD,
+    #[cfg(feature = "share_clipboard")]
+    SHARE_VIEW_CMD,
     BACK_CMD,
     OPEN_CMD,
     GOTO_CMD,
@@ -306,6 +312,8 @@ pub enum Command {
     Save,
     SaveCurrent,
     SaveQueue,
+    /// Save (follow) the playlist the open view shows.
+    SaveView,
     Add,
     AddCurrent,
     Delete,
@@ -319,6 +327,9 @@ pub enum Command {
     Shuffle(Option<bool>),
     #[cfg(feature = "share_clipboard")]
     Share(TargetMode),
+    /// Copy the url of the playlist the open view shows.
+    #[cfg(feature = "share_clipboard")]
+    ShareView,
     Back,
     Open(TargetMode),
     Goto(GotoMode),
@@ -477,6 +488,7 @@ impl fmt::Display for Command {
             | Self::Save
             | Self::SaveCurrent
             | Self::SaveQueue
+            | Self::SaveView
             | Self::Add
             | Self::AddCurrent
             | Self::Delete
@@ -503,6 +515,8 @@ impl fmt::Display for Command {
             | Self::JukeboxSettings
             | Self::JukeboxGraphics
             | Self::JukeboxSongSettings => vec![],
+            #[cfg(feature = "share_clipboard")]
+            Self::ShareView => vec![],
         };
         repr_tokens.append(&mut extras_args);
         write!(f, "{}", repr_tokens.join(" "))
@@ -526,6 +540,7 @@ impl Command {
             Self::Save => SAVE_CMD,
             Self::SaveCurrent => SAVE_CURRENT_CMD,
             Self::SaveQueue => SAVE_QUEUE_CMD,
+            Self::SaveView => SAVE_VIEW_CMD,
             Self::Add => ADD,
             Self::AddCurrent => ADD_CURRENT_CMD,
             Self::Delete => DELETE_CMD,
@@ -539,6 +554,8 @@ impl Command {
             Self::Shuffle(_) => SHUFFLE_CMD,
             #[cfg(feature = "share_clipboard")]
             Self::Share(_) => SHARE_CMD,
+            #[cfg(feature = "share_clipboard")]
+            Self::ShareView => SHARE_VIEW_CMD,
             Self::Back => BACK_CMD,
             Self::Open(_) => OPEN_CMD,
             Self::Goto(_) => GOTO_CMD,
@@ -768,9 +785,10 @@ pub fn parse(input: &str) -> Result<Vec<Command>, CommandParseError> {
                 SAVE_CMD => match args.first().cloned() {
                     Some("queue") => Ok(Command::SaveQueue),
                     Some("current") => Ok(Command::SaveCurrent),
+                    Some("view") => Ok(Command::SaveView),
                     Some(arg) => Err(E::BadEnumArg {
                         arg: arg.into(),
-                        accept: vec!["queue".into(), "current".into()],
+                        accept: vec!["queue".into(), "current".into(), "view".into()],
                         optional: true,
                     }),
                     None => Ok(Command::Save),
@@ -897,18 +915,18 @@ pub fn parse(input: &str) -> Result<Vec<Command>, CommandParseError> {
                 SHARE_CMD => {
                     let &target_mode_raw = args.first().ok_or(E::InsufficientArgs {
                         cmd: command.into(),
-                        hint: Some("selected|current".into()),
+                        hint: Some("selected|current|view".into()),
                     })?;
-                    let target_mode = match target_mode_raw {
-                        "selected" => Ok(TargetMode::Selected),
-                        "current" => Ok(TargetMode::Current),
+                    match target_mode_raw {
+                        "selected" => Ok(Command::Share(TargetMode::Selected)),
+                        "current" => Ok(Command::Share(TargetMode::Current)),
+                        "view" => Ok(Command::ShareView),
                         _ => Err(E::BadEnumArg {
                             arg: target_mode_raw.into(),
-                            accept: vec!["selected".into(), "current".into()],
+                            accept: vec!["selected".into(), "current".into(), "view".into()],
                             optional: false,
                         }),
-                    }?;
-                    Command::Share(target_mode)
+                    }?
                 }
                 BACK_CMD => Command::Back,
                 OPEN_CMD => {
@@ -1317,6 +1335,46 @@ pub fn parse(input: &str) -> Result<Vec<Command>, CommandParseError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_view_and_share_view_parse() {
+        let save = parse("save view").unwrap();
+        assert!(matches!(save.as_slice(), [Command::SaveView]));
+        assert_eq!(save[0].to_string(), "save view");
+        assert!(matches!(
+            parse(&save[0].to_string()).as_deref(),
+            Ok([Command::SaveView])
+        ));
+        #[cfg(feature = "share_clipboard")]
+        {
+            let share = parse("share view").unwrap();
+            assert!(matches!(share.as_slice(), [Command::ShareView]));
+            assert_eq!(share[0].to_string(), "share view");
+            assert!(matches!(
+                parse(&share[0].to_string()).as_deref(),
+                Ok([Command::ShareView])
+            ));
+        }
+    }
+
+    #[test]
+    fn open_view_and_similar_view_are_refused() {
+        assert!(parse("open view").is_err());
+        assert!(parse("similar view").is_err());
+    }
+
+    #[test]
+    fn the_save_error_names_view() {
+        let err = parse("save nonsense").unwrap_err().to_string();
+        assert!(err.contains("view"), "{err}");
+    }
+
+    #[test]
+    fn the_view_commands_take_no_count() {
+        assert!(!Command::SaveView.accepts_count());
+        #[cfg(feature = "share_clipboard")]
+        assert!(!Command::ShareView.accepts_count());
+    }
+
     #[test]
     fn parses_rename_with_the_rest_of_the_line() {
         assert!(matches!(
