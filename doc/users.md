@@ -378,6 +378,7 @@ Possible configuration values are:
 | `internal_api_areas.metadata`   | Tracks, albums, artists, shows, episodes and your profile      | `true`, `false`                                                                       | `true`              |
 | `internal_api_areas.playlists`  | Your playlist list and playlist contents                       | `true`, `false`                                                                       | `true`              |
 | `internal_api_areas.search`     | Text search                                                    | `true`, `false`                                                                       | `true`              |
+| `internal_api_areas.recommendations` | Radio for the "similar" actions (needs `playlists` and `metadata`) | `true`, `false`                                                                  | `true`              |
 
 1. If built with the `cover` feature.
 2. By default the statusbar will show a play icon when a track is playing and
@@ -481,23 +482,31 @@ put your app's client secret in the configuration.
 
 New apps run in Spotify's Development Mode, which can't use some endpoints.
 ncspot keeps using the shared client ID for those, so these features keep
-working: search, recommendations, an artist's top tracks and related
-artists, browse categories, and Spotify-owned playlists such as Discover
+working: the Web API fallback of `similar` (recommendations), an artist's
+top tracks and related artists, browse categories, and Spotify-owned playlists such as Discover
 Weekly. Development Mode apps are also limited to 5 users, and the app owner
 needs Premium.
 
 ### Internal API
 
 ncspot can load metadata (tracks, albums, artists, shows, episodes and your
-profile) through Spotify's internal API, the one the official desktop client
-uses, over the same connection it uses for playback. These requests do not
+profile) and radio for the "similar" actions through Spotify's internal API,
+the one the official desktop client uses, over the same connection it uses
+for playback. These requests do not
 count against the Web API client ID's rate limit.
 
 - `internal_api = false` turns it off: every request uses the Web API as
   before.
 - `[internal_api_areas]` turns single areas off, for example
-  `metadata = false`. The areas are `metadata`, `library`, `playlists` and
-  `search`.
+  `metadata = false`. The areas are `metadata`, `library`, `playlists`,
+  `search` and `recommendations`.
+- `recommendations` is the radio behind `similar`: for a track, an album or an
+  artist it opens Spotify's own radio playlist, and for a playlist the tracks
+  of its station. The view shows `Loading...` first and ends in
+  `No radio for this item` or `Radio is not available right now` when there is
+  nothing to show. It needs `playlists` (for tracks, albums and artists) and
+  `metadata` (for playlists) to be on; with an area it needs off, or when the
+  radio is not available, `similar` falls back to the Web API.
 - Changes to `internal_api` or `[internal_api_areas]` take effect after a
   restart; `:reload` does not apply them.
 - If Spotify changes the internal API, ncspot shows "Spotify internal API

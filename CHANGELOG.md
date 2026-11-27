@@ -18,9 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rename a playlist (`rename`, the context menu)
 - Move tracks in a playlist with `Shift+Up` and `Shift+Down` (`shift`)
 - `sort custom` shows a playlist in its own order again
+- `internal_api_areas.recommendations` switches the radio behind `similar` between Spotify's internal API and the Web API
 
 ### Changed
 
+- `similar` opens a radio view at once that shows `Loading...`, then Spotify's radio playlist (tracks, albums, artists) or the tracks of a playlist's station, and says so when there is none
 - The tab bar scrolls and marks hidden tabs with `<-` and `->` when the tab titles do not fit
 - Playlists load over Spotify's internal API, including Spotify-owned playlists
 - Saving and removing tracks, albums, artists and shows goes through Spotify's internal API
