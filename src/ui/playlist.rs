@@ -154,11 +154,25 @@ impl PlaylistView {
         self.set_container();
     }
 
-    /// Give the list a copy of the shown playlist as its container, for the save and share
-    /// entries of its context menu. Called wherever the list or the playlist is replaced, so
-    /// the menu never names a stale copy.
+    /// Give the list a copy of the shown playlist, without its tracks, as its container, for
+    /// the save and share entries of its context menu (they read the id, name, owner and
+    /// snapshot). Called wherever the list or the playlist is replaced, so the menu never
+    /// names a stale copy.
     fn set_container(&mut self) {
-        self.list.set_container(Some(self.playlist.clone()));
+        let p = &self.playlist;
+        self.list.set_container(Some(Playlist {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            owner_id: p.owner_id.clone(),
+            owner_name: p.owner_name.clone(),
+            snapshot_id: p.snapshot_id.clone(),
+            num_tracks: p.num_tracks,
+            tracks: None,
+            collaborative: p.collaborative,
+            cover_url: p.cover_url.clone(),
+            tracks_unknown: p.tracks_unknown,
+            web_loaded: p.web_loaded,
+        }));
     }
 
     /// The playlist's name in the store: a rename (here or in the Playlists tab) or a sync
@@ -178,6 +192,14 @@ impl PlaylistView {
         // Read first: an edit bumping the revision after this read is seen on the next poll.
         self.seen_rev = self.library.playlists_rev.load(Ordering::Relaxed);
         let Some(copy) = store_copy(&self.library, &self.playlist.id) else {
+            // A store copy without tracks still has the current name (a rename), for the menu.
+            if let Some(name) = self
+                .stored_name()
+                .filter(|name| *name != self.playlist.name)
+            {
+                self.playlist.name = name;
+                self.set_container();
+            }
             return;
         };
         if same_playlist(&self.playlist, &copy) {
@@ -877,6 +899,37 @@ mod tests {
         assert_eq!(
             view.list.container_for_test().map(|p| &p.id),
             Some(&"p".into())
+        );
+    }
+
+    #[test]
+    fn the_container_follows_a_rename_of_a_store_copy_without_tracks() {
+        let (mut view, library) = test_view(&["a"]);
+        library.playlists.write()[0].tracks = None;
+        assert_eq!(library.queue_rename("p", "renamed"), None);
+        view.refresh_from_store();
+        let container = view.list.container_for_test().cloned();
+        assert_eq!(container.as_ref().map(|p| p.name.as_str()), Some("renamed"));
+        #[cfg(feature = "share_clipboard")]
+        assert!(
+            labels(&view, container.as_ref()).contains(&"Share playlist \"renamed\"".to_string())
+        );
+        assert_eq!(view_uris(&view), ["a"], "the rows stay");
+    }
+
+    #[test]
+    fn the_container_is_a_copy_without_the_tracks() {
+        let (view, _library) = test_view(&["a", "b"]);
+        assert!(view.playlist.tracks.is_some());
+        let container = view.list.container_for_test().expect("a container");
+        assert!(container.tracks.is_none());
+        assert_eq!(
+            (
+                container.id.as_str(),
+                container.owner_id.as_str(),
+                container.snapshot_id.as_str()
+            ),
+            ("p", "me", "s0")
         );
     }
 
