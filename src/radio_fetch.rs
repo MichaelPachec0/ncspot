@@ -59,7 +59,6 @@ impl Registry {
 }
 
 /// A view's hold on a fetch. Dropping it detaches the view.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Attached {
     slot: SlotRef,
 }
@@ -74,7 +73,13 @@ impl Attached {
 
 /// Attach to the fetch for `key` if one is in flight, else start `run` on a thread named
 /// "radio". `key` None: never registered. `run` gets `wanted`; `None` from it means
-/// dropped (no outcome).
+/// dropped (no outcome), and `run` may return `None` only after `wanted()` has returned
+/// false (else the views still attached never get an outcome).
+///
+/// `redraw` is called once per fetch, normally on the fetch thread after the outcome is
+/// written. It may also be called synchronously on the caller's thread, before `open`
+/// returns (the thread could not be spawned: the outcome is then `Failed`), and from a
+/// thread that is unwinding (the fetch panicked; a panic in `redraw` there is caught).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn open(
     registry: &Registry,
@@ -185,7 +190,12 @@ impl<R: Fn()> Drop for End<R> {
         // No unwrap here: parking_lot locks do not poison and cannot fail.
         self.slot.lock().outcome = Some(Outcome::Failed);
         self.remove_own_entry(&mut self.registry.inner.lock());
-        (self.redraw)();
+        if std::thread::panicking() {
+            // A panic escaping a drop during unwind aborts the process: contain it.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.redraw)()));
+        } else {
+            (self.redraw)();
+        }
     }
 }
 
@@ -306,6 +316,14 @@ mod tests {
                 Some(outcome) => outcome,
                 None => panic!("test panic in the fetch"),
             }
+        })
+    }
+
+    /// A fetch that panics once the gate opens.
+    fn panicking_fetch(gate: Receiver<()>) -> Run {
+        Box::new(move |_wanted: &dyn Fn() -> bool| {
+            gate.recv_timeout(WAIT).expect("gate never opened");
+            panic!("test panic in the fetch");
         })
     }
 
@@ -699,19 +717,53 @@ mod tests {
     fn a_panic_in_the_fetch_leaves_failed_and_no_entry() {
         let registry = Registry::new();
         let (gate_a, gate_a_rx) = gate();
-        let (redraw, redrawn) = redraw_signal();
+        let holder: Arc<Mutex<Option<Attached>>> = Arc::new(Mutex::new(None));
+        let (seen_tx, seen) = mpsc::channel();
 
-        let a = open(
-            &registry,
-            key(),
-            move |_wanted: &dyn Fn() -> bool| -> Option<Outcome> {
-                gate_a_rx.recv_timeout(WAIT).expect("gate never opened");
-                panic!("test panic in the fetch");
-            },
-            redraw,
-        );
+        // Read from inside the redraw, so a redraw before the write would be caught.
+        let redraw = {
+            let holder = holder.clone();
+            let registry = registry.clone();
+            move || {
+                let outcome = holder.lock().as_ref().and_then(Attached::outcome);
+                let _ = seen_tx.send((describe(outcome), has_entry(&registry, KEY)));
+            }
+        };
+        let a = open(&registry, key(), panicking_fetch(gate_a_rx), redraw);
+        *holder.lock() = Some(a);
+
         gate_a.send(()).unwrap();
-        redrawn.recv_timeout(WAIT).unwrap();
+        let (outcome, entry) = seen.recv_timeout(WAIT).unwrap();
+        assert_eq!(outcome, "failed");
+        assert!(!entry);
+    }
+
+    #[test]
+    fn a_redraw_that_panics_in_the_guard_does_not_abort() {
+        let registry = Registry::new();
+        let (gate_a, gate_a_rx) = gate();
+        let (called_tx, called) = mpsc::channel();
+        let (dropped_tx, dropped) = mpsc::channel();
+
+        /// Reports its drop: the guard's fields are dropped only after its `drop` returned.
+        struct OnDrop(Sender<()>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let on_drop = OnDrop(dropped_tx);
+        let redraw = move || {
+            let _keep = &on_drop;
+            let _ = called_tx.send(());
+            panic!("test panic in the redraw");
+        };
+        let a = open(&registry, key(), panicking_fetch(gate_a_rx), redraw);
+
+        gate_a.send(()).unwrap();
+        called.recv_timeout(WAIT).unwrap();
+        // The guard returned from the panicking redraw and the thread went on unwinding.
+        dropped.recv_timeout(WAIT).unwrap();
         assert_eq!(describe(a.outcome()), "failed");
         assert!(!has_entry(&registry, KEY));
     }
