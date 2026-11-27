@@ -129,8 +129,8 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | <kbd>Shift</kbd>+<kbd>O</kbd> | Open a context menu for the **currently playing track**.                                                  |
 | <kbd>A</kbd>                  | Open the **album view** for the selected item.                                                            |
 | <kbd>Shift</kbd>+<kbd>A</kbd> | Open the **artist view** for the selected item.                                                           |
-| <kbd>M</kbd>                  | Open the **recommendations view** for the **selected item**.                                              |
-| <kbd>Shift</kbd>+<kbd>M</kbd> | Open the **recommendations view** for the **currently playing track**.                                    |
+| <kbd>M</kbd>                  | Open the **radio view** (`similar`) for the **selected item**.                                            |
+| <kbd>Shift</kbd>+<kbd>M</kbd> | Open the **radio view** (`similar`) for the **currently playing track**.                                  |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd>  | Open the context menu for a Spotify link in your clipboard (if built with the `share_clipboard` feature). |
 | <kbd>Shift</kbd>+<kbd>V</kbd> | Save (follow) the **playlist** the open view shows.                                                       |
 | <kbd>Backspace</kbd>          | Close the current view.                                                                                   |
@@ -526,8 +526,13 @@ count against the Web API client ID's rate limit.
   of its station. The view shows `Loading...` first and ends in
   `No radio for this item` or `Radio is not available right now` when there is
   nothing to show. It needs `playlists` (for tracks, albums and artists) and
-  `metadata` (for playlists) to be on; with an area it needs off, or when the
-  radio is not available, `similar` falls back to the Web API.
+  `metadata` (for playlists) to be on. `similar` uses the Web API instead when
+  `recommendations` or the area it needs is off or was switched to the Web API
+  after an internal API change (see below), and when the internal API gives no
+  usable radio: no radio playlist or station tracks for the item, none of its
+  tracks available, or a radio playlist of more than 200 items. A rate limit or
+  a network failure on the radio calls does not fall back: the view shows
+  `Radio is not available right now`.
 - Changes to `internal_api` or `[internal_api_areas]` take effect after a
   restart; `:reload` does not apply them.
 - If Spotify changes the internal API, ncspot shows "Spotify internal API
