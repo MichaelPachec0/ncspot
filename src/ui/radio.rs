@@ -194,16 +194,11 @@ impl ViewExt for RadioView {
 
     #[cfg(feature = "harness")]
     fn harness_state(&self) -> Option<crate::harness::HarnessState> {
-        let (state, kind) = match &self.state {
-            State::Playlist(inner) => (inner.harness_state()?, "playlist"),
-            State::Tracks(inner) => (inner.harness_state()?, "tracks"),
-            State::Loading => (bare_state(), "loading"),
-            State::Empty(_) => (bare_state(), "empty"),
-        };
-        Some(crate::harness::HarnessState {
-            view: "radio".into(),
-            state: Some(kind.into()),
-            ..state
+        Some(match &self.state {
+            State::Playlist(inner) => radio_state(inner.harness_state(), "playlist"),
+            State::Tracks(inner) => radio_state(inner.harness_state(), "tracks"),
+            State::Loading => radio_state(None, "loading"),
+            State::Empty(_) => radio_state(None, "empty"),
         })
     }
 
@@ -212,6 +207,20 @@ impl ViewExt for RadioView {
             Some(inner) => inner.on_command(s, cmd),
             None => Ok(CommandResult::Ignored),
         }
+    }
+}
+
+/// What the radio view reports: view `radio` and its own `kind` as the state, with the tab
+/// and rows of `inner` (the inner view's state), or none when there is no inner state.
+#[cfg(feature = "harness")]
+fn radio_state(
+    inner: Option<crate::harness::HarnessState>,
+    kind: &str,
+) -> crate::harness::HarnessState {
+    crate::harness::HarnessState {
+        view: "radio".into(),
+        state: Some(kind.into()),
+        ..inner.unwrap_or_else(bare_state)
     }
 }
 
@@ -397,6 +406,39 @@ mod tests {
         let mut view = ready_view(Outcome::Failed);
         assert!(draw(&mut view).contains("Radio is not available right now"));
         assert_eq!(view.title(), "Radio");
+    }
+
+    #[cfg(feature = "harness")]
+    #[test]
+    fn a_ready_view_reports_radio_even_when_its_inner_view_reports_no_state() {
+        use crate::harness::{HarnessState, TabState};
+
+        for kind in ["playlist", "tracks"] {
+            let state = radio_state(None, kind);
+            assert_eq!(state.view, "radio");
+            assert_eq!(state.state.as_deref(), Some(kind));
+            assert_eq!(state.tab, None);
+            assert!(state.tabs.is_empty());
+        }
+
+        // An inner view with a state keeps its tab and rows.
+        let inner = HarnessState {
+            view: "list".into(),
+            state: None,
+            tab: Some("Tracks".into()),
+            tabs: vec![TabState {
+                name: "Tracks".into(),
+                rows: 2,
+                playable: 2,
+                max: None,
+                busy: false,
+            }],
+        };
+        let state = radio_state(Some(inner.clone()), "tracks");
+        assert_eq!(state.view, "radio");
+        assert_eq!(state.state.as_deref(), Some("tracks"));
+        assert_eq!(state.tab, inner.tab);
+        assert_eq!(state.tabs, inner.tabs);
     }
 
     #[cfg(feature = "harness")]
