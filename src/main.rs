@@ -40,6 +40,7 @@ mod playlist_writer;
 #[cfg(test)]
 mod probe_tests;
 mod queue;
+mod radio_fetch;
 mod rate_limit;
 mod save_log;
 mod search_api;
