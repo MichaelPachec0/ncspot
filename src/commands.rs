@@ -121,20 +121,38 @@ impl CommandManager {
             HashMap::new()
         };
         let custom_bindings: Option<HashMap<String, String>> = config.keybindings.clone();
+        Self::merge_custom_bindings(&mut kb, custom_bindings.unwrap_or_default());
+        kb
+    }
 
-        for (key, commands) in custom_bindings.unwrap_or_default() {
+    /// Put the custom bindings over the defaults in `kb`. A custom key replaces every default
+    /// that parses to the same key event, whatever its text: a custom `V` replaces the
+    /// default `Shift+v`, so the key does not run both. A custom binding whose commands do
+    /// not parse is left out and replaces nothing.
+    fn merge_custom_bindings(
+        kb: &mut HashMap<String, Vec<Command>>,
+        custom: HashMap<String, String>,
+    ) {
+        let mut parsed = Vec::new();
+        for (key, commands) in custom {
             match parse(&commands) {
                 Ok(cmds) => {
                     info!("Custom keybinding: {key} -> {cmds:?}");
-                    kb.insert(key, cmds);
+                    parsed.push((key, cmds));
                 }
                 Err(err) => {
                     error!("Invalid command(s) for key {key}-\"{commands}\": {err}");
                 }
             }
         }
-
-        kb
+        let custom_events: Vec<Event> = parsed
+            .iter()
+            .filter_map(|(key, _)| Self::parse_keybinding(key))
+            .collect();
+        kb.retain(|key, _| {
+            Self::parse_keybinding(key).is_none_or(|event| !custom_events.contains(&event))
+        });
+        kb.extend(parsed);
     }
 
     pub fn register_aliases<S: Into<String>>(&mut self, name: S, aliases: Vec<S>) {
@@ -1020,6 +1038,77 @@ mod tests {
                 Some(cursive::event::Event::AltChar('v'))
             );
         }
+    }
+
+    fn merged(custom: &[(&str, &str)]) -> std::collections::HashMap<String, Vec<Command>> {
+        let mut kb = CommandManager::default_keybindings();
+        let custom = custom
+            .iter()
+            .map(|(key, cmd)| (key.to_string(), cmd.to_string()))
+            .collect();
+        CommandManager::merge_custom_bindings(&mut kb, custom);
+        kb
+    }
+
+    #[test]
+    fn a_custom_capital_letter_replaces_the_default_shift_letter() {
+        let kb = merged(&[("V", "noop")]);
+        assert!(!kb.contains_key("Shift+v"), "the default Shift+v is gone");
+        assert!(matches!(
+            kb.get("V").map(Vec::as_slice),
+            Some([Command::Noop])
+        ));
+    }
+
+    #[test]
+    fn every_default_shift_letter_gives_way_to_its_capital() {
+        let defaults = CommandManager::default_keybindings();
+        let shifted: Vec<String> = defaults
+            .keys()
+            .filter(|key| {
+                key.strip_prefix("Shift+")
+                    .is_some_and(|rest| rest.len() == 1 && rest.chars().all(char::is_alphabetic))
+            })
+            .cloned()
+            .collect();
+        assert!(shifted.len() > 5, "{shifted:?}");
+        for key in shifted {
+            let capital = key["Shift+".len()..].to_uppercase();
+            let kb = merged(&[(capital.as_str(), "noop")]);
+            assert!(
+                !kb.contains_key(&key),
+                "{key} stays next to a custom {capital}"
+            );
+            assert_eq!(kb.len(), defaults.len(), "{key}: only the default left");
+        }
+    }
+
+    #[test]
+    fn a_custom_shift_letter_still_replaces_its_default() {
+        let kb = merged(&[("Shift+v", "noop")]);
+        assert!(matches!(
+            kb.get("Shift+v").map(Vec::as_slice),
+            Some([Command::Noop])
+        ));
+        assert_eq!(kb.len(), CommandManager::default_keybindings().len());
+    }
+
+    #[test]
+    fn a_custom_key_with_a_bad_command_replaces_nothing() {
+        let kb = merged(&[("V", "not a command at all")]);
+        assert!(!kb.contains_key("V"));
+        assert!(matches!(
+            kb.get("Shift+v").map(Vec::as_slice),
+            Some([Command::SaveView])
+        ));
+    }
+
+    #[test]
+    fn an_unrelated_custom_key_removes_nothing() {
+        let defaults = CommandManager::default_keybindings();
+        let kb = merged(&[("F12", "noop")]);
+        assert_eq!(kb.len(), defaults.len() + 1);
+        assert!(defaults.keys().all(|key| kb.contains_key(key)));
     }
 
     #[cfg(not(feature = "share_clipboard"))]
