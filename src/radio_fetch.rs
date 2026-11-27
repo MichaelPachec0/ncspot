@@ -73,19 +73,38 @@ impl Attached {
 
 /// Attach to the fetch for `key` if one is in flight, else start `run` on a thread named
 /// "radio". `key` None: never registered. `run` gets `wanted`; `None` from it means
-/// dropped (no outcome), and `run` may return `None` only after `wanted()` has returned
-/// false (else the views still attached never get an outcome).
+/// dropped (no outcome). `run` should return `None` only after `wanted()` has returned
+/// false: a `None` while views are still attached is turned into `Failed`.
 ///
-/// `redraw` is called once per fetch, normally on the fetch thread after the outcome is
-/// written. It may also be called synchronously on the caller's thread, before `open`
-/// returns (the thread could not be spawned: the outcome is then `Failed`), and from a
-/// thread that is unwinding (the fetch panicked; a panic in `redraw` there is caught).
+/// `redraw` is called at most once per fetch and never on the caller's thread: normally
+/// on the fetch thread after the outcome is written, or from that thread while it is
+/// unwinding (the fetch panicked; a panic in `redraw` there is caught). If the thread
+/// cannot be spawned, the outcome is `Failed` and `redraw` is not called at all: the
+/// returned view reads `Failed` on its first draw.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn open(
     registry: &Registry,
     key: Option<String>,
     run: impl FnOnce(&dyn Fn() -> bool) -> Option<Outcome> + Send + 'static,
     redraw: impl Fn() + Send + 'static,
+) -> Attached {
+    open_with(registry, key, run, redraw, |thread| {
+        std::thread::Builder::new()
+            .name("radio".to_string())
+            .spawn(thread)
+            .map(|_| ())
+    })
+}
+
+/// `open` with the thread start as a parameter, so a test can make it fail. `spawn` must
+/// either start the closure on a new thread or drop it unrun and return an error (as
+/// `std::thread::Builder::spawn` does).
+fn open_with(
+    registry: &Registry,
+    key: Option<String>,
+    run: impl FnOnce(&dyn Fn() -> bool) -> Option<Outcome> + Send + 'static,
+    redraw: impl Fn() + Send + 'static,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
 ) -> Attached {
     let slot = {
         let mut map = registry.inner.lock();
@@ -109,24 +128,26 @@ pub fn open(
 
     let view = Attached { slot: slot.clone() };
     // Built before the spawn and moved into the thread: if the spawn fails, the closure is
-    // dropped unrun and the guard ends the fetch as `Failed`, so no view stays in Loading.
+    // dropped unrun and the guard ends the fetch as `Failed` (without a redraw, since
+    // `started` is false), so no view stays in Loading.
     let end = End {
         registry: registry.clone(),
         key,
         slot,
         redraw,
+        started: false,
         done: false,
     };
-    let spawned = std::thread::Builder::new()
-        .name("radio".to_string())
-        .spawn(move || {
-            let outcome = {
-                let still = Cell::new(true);
-                let wanted = || end.wanted(&still);
-                run(&wanted)
-            };
-            end.finish(outcome);
-        });
+    let spawned = spawn(Box::new(move || {
+        let mut end = end;
+        end.started = true;
+        let outcome = {
+            let still = Cell::new(true);
+            let wanted = || end.wanted(&still);
+            run(&wanted)
+        };
+        end.finish(outcome);
+    }));
     if let Err(e) = spawned {
         log::error!("radio: could not start the fetch thread: {e}");
     }
@@ -134,12 +155,16 @@ pub fn open(
 }
 
 /// The fetch thread's own handle on its entry and slot. Its `Drop` is the panic guard:
-/// unless `finish` ran, it writes `Failed`, removes the entry and asks for a redraw.
+/// unless `finish` ran, it writes `Failed`, removes the entry and, if the thread had
+/// started, asks for a redraw.
 struct End<R: Fn()> {
     registry: Registry,
     key: Option<String>,
     slot: SlotRef,
     redraw: R,
+    /// Set first thing on the fetch thread. False in the guard means the spawn failed and
+    /// the guard runs on the caller's thread, where `redraw` must not be called.
+    started: bool,
     done: bool,
 }
 
@@ -169,12 +194,29 @@ impl<R: Fn()> End<R> {
         }
     }
 
-    /// Normal end: outcome, then own entry removed, then redraw.
+    /// Normal end: outcome, then own entry removed, then redraw. Outcome and removal
+    /// happen under one registry lock, so no view can attach between the check of a
+    /// `None` and the removal. A `None` while views are attached becomes `Failed`.
     fn finish(mut self, outcome: Option<Outcome>) {
-        if let Some(outcome) = outcome {
-            self.slot.lock().outcome = Some(outcome);
+        let mut stranded = false;
+        {
+            let mut map = self.registry.inner.lock();
+            {
+                let mut slot = self.slot.lock();
+                match outcome {
+                    Some(outcome) => slot.outcome = Some(outcome),
+                    None if slot.attached > 0 => {
+                        slot.outcome = Some(Outcome::Failed);
+                        stranded = true;
+                    }
+                    None => {}
+                }
+            }
+            self.remove_own_entry(&mut map);
         }
-        self.remove_own_entry(&mut self.registry.inner.lock());
+        if stranded {
+            log::warn!("radio: a fetch ended without an outcome while a view waited for it");
+        }
         // Set before the redraw: a panic in `redraw` must not overwrite the outcome.
         self.done = true;
         (self.redraw)();
@@ -190,6 +232,9 @@ impl<R: Fn()> Drop for End<R> {
         // No unwrap here: parking_lot locks do not poison and cannot fail.
         self.slot.lock().outcome = Some(Outcome::Failed);
         self.remove_own_entry(&mut self.registry.inner.lock());
+        if !self.started {
+            return;
+        }
         if std::thread::panicking() {
             // A panic escaping a drop during unwind aborts the process: contain it.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.redraw)()));
@@ -576,6 +621,100 @@ mod tests {
         redrawn.recv_timeout(WAIT).unwrap();
         assert!(slot.lock().outcome.is_none());
         assert!(!has_entry(&registry, KEY));
+    }
+
+    #[test]
+    fn a_none_while_a_view_is_attached_becomes_failed() {
+        let registry = Registry::new();
+        let (gate_a, gate_a_rx) = gate();
+        let holder: Arc<Mutex<Option<Attached>>> = Arc::new(Mutex::new(None));
+        let (seen_tx, seen) = mpsc::channel();
+
+        let redraw = {
+            let holder = holder.clone();
+            let registry = registry.clone();
+            move || {
+                let outcome = holder.lock().as_ref().and_then(Attached::outcome);
+                let _ = seen_tx.send((describe(outcome), has_entry(&registry, KEY)));
+            }
+        };
+        // Returns None without ever asking `wanted`.
+        let run = move |_wanted: &dyn Fn() -> bool| -> Option<Outcome> {
+            gate_a_rx.recv_timeout(WAIT).expect("gate never opened");
+            None
+        };
+        let a = open(&registry, key(), run, redraw);
+        *holder.lock() = Some(a);
+
+        gate_a.send(()).unwrap();
+        let (outcome, entry) = seen.recv_timeout(WAIT).unwrap();
+        assert_eq!(outcome, "failed");
+        assert!(!entry);
+    }
+
+    #[test]
+    fn a_view_attached_after_the_last_wanted_gets_failed_on_a_none() {
+        let registry = Registry::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (first, first_rx) = gate();
+        let (second, second_rx) = gate();
+        let (report, reported) = mpsc::channel();
+        let (redraw, redrawn) = redraw_signal();
+        let (gate_b, gate_b_rx) = gate();
+        let (redraw_b, _redrawn_b) = redraw_signal();
+
+        let a = open(
+            &registry,
+            key(),
+            two_step(&runs, first_rx, report, second_rx, Some(None)),
+            redraw,
+        );
+        first.send(()).unwrap();
+        assert!(reported.recv_timeout(WAIT).unwrap());
+
+        // After the last `wanted() == true`, before `run` returns None.
+        let b = open(
+            &registry,
+            key(),
+            fetch(&runs, gate_b_rx, tracks("b")),
+            redraw_b,
+        );
+        assert!(never_started(&gate_b));
+        drop(a);
+
+        second.send(()).unwrap();
+        redrawn.recv_timeout(WAIT).unwrap();
+        assert_eq!(describe(b.outcome()), "failed");
+        assert!(!has_entry(&registry, KEY));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_fetch_whose_thread_cannot_start_fails_without_a_redraw() {
+        let registry = Registry::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (_gate_a, gate_a_rx) = gate();
+        let (redraw, redrawn) = redraw_signal();
+
+        // Behaves like a failed `Builder::spawn`: the closure is dropped unrun.
+        let a = open_with(
+            &registry,
+            key(),
+            fetch(&runs, gate_a_rx, tracks("a")),
+            redraw,
+            |thread| {
+                drop(thread);
+                Err(std::io::Error::other("no thread"))
+            },
+        );
+        assert_eq!(describe(a.outcome()), "failed");
+        assert!(!has_entry(&registry, KEY));
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        // The redraw closure is already gone, and it was never called.
+        assert!(matches!(
+            redrawn.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]
