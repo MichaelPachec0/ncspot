@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move tracks in a playlist with `Shift+Up` and `Shift+Down` (`shift`)
 - `sort custom` shows a playlist in its own order again
 - `internal_api_areas.recommendations` switches the radio behind `similar` between Spotify's internal API and the Web API
+- `save view` (`Shift+v`) follows the playlist the open view shows, `share view` (`Alt+v`, with the `share_clipboard` feature) copies its URL; the context menu of a row in a playlist view has `Save playlist` and `Share playlist`
 
 ### Changed
 
