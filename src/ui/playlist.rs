@@ -203,6 +203,72 @@ impl PlaylistView {
         }
         None
     }
+
+    /// `save view`: follow the shown playlist through the write queue, unless a check refuses.
+    fn save_view(&self) -> Result<CommandResult, String> {
+        let check = save_view_check(&self.library, &self.playlist);
+        if let Some(note) = check.refusal() {
+            return Err(note.to_string());
+        }
+        // As a row save of a playlist: queued, no note; the worker posts a failure.
+        self.library.queue_follow(self.playlist.clone());
+        Ok(CommandResult::Consumed(None))
+    }
+
+    /// The url `share view` copies: the shown playlist's, as sharing its row gives.
+    #[cfg(feature = "share_clipboard")]
+    fn view_share_url(&self) -> Option<String> {
+        crate::traits::ListItem::share_url(&self.playlist)
+    }
+}
+
+const SYNCING_NOTE: &str = "Library is still syncing, try again";
+const OWN_NOTE: &str = "This is your own playlist";
+const PENDING_NOTE: &str = "A change to this playlist is still pending";
+const SAVED_NOTE: &str = "Already in your library";
+
+/// What `save view` does with the playlist of the open view.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SaveView {
+    /// The library has not finished loading, or a sync runs.
+    Syncing,
+    /// The user owns the playlist.
+    Own,
+    /// A write for the playlist is queued or running.
+    Pending,
+    /// The playlist is in the library already.
+    AlreadySaved,
+    /// None of the above: follow it.
+    Follow,
+}
+
+impl SaveView {
+    /// The note a refusal shows; `None` for [SaveView::Follow].
+    fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Syncing => Some(SYNCING_NOTE),
+            Self::Own => Some(OWN_NOTE),
+            Self::Pending => Some(PENDING_NOTE),
+            Self::AlreadySaved => Some(SAVED_NOTE),
+            Self::Follow => None,
+        }
+    }
+}
+
+/// Whether `save view` may follow `playlist`: the checks in this order, first match wins.
+/// Only reads; it queues nothing.
+pub(crate) fn save_view_check(library: &Library, playlist: &Playlist) -> SaveView {
+    if !*library.is_done.read() {
+        SaveView::Syncing
+    } else if is_owned(&playlist.owner_id, library.user_id.as_deref()) {
+        SaveView::Own
+    } else if library.writer.is_pending(&playlist.id) {
+        SaveView::Pending
+    } else if library.is_saved_playlist(playlist) {
+        SaveView::AlreadySaved
+    } else {
+        SaveView::Follow
+    }
 }
 
 /// The tracks of `playlist` in its saved sort order (server order when none is saved).
@@ -266,6 +332,19 @@ impl ViewExt for PlaylistView {
     }
 
     fn on_command(&mut self, s: &mut Cursive, cmd: &Command) -> Result<CommandResult, String> {
+        if let Command::SaveView = cmd {
+            return self.save_view();
+        }
+
+        #[cfg(feature = "share_clipboard")]
+        if let Command::ShareView = cmd {
+            // The clipboard path of a row share in the list view.
+            if let Some(url) = self.view_share_url() {
+                crate::sharing::write_share(url).ok();
+            }
+            return Ok(CommandResult::Consumed(None));
+        }
+
         if let Command::Delete = cmd {
             let pos = self.list.get_selected_index();
             // The row itself: its server position and uri (the rows may be sorted, `playlist`
@@ -519,6 +598,140 @@ mod tests {
         assert!(may_reorder(&owned_by("other", true), Some("me")));
         assert!(!may_reorder(&owned_by("other", false), Some("me")));
         assert!(!may_reorder(&owned_by("me", false), None), "unknown user");
+    }
+
+    /// A view of playlist "p" owned by `owner`, over a library of user "me" that finished
+    /// loading and has no worker running: a queued write stays queued and is never sent.
+    /// The store is empty, so "p" is not in the library.
+    fn save_view_env(owner: &str) -> (PlaylistView, Arc<Library>) {
+        let (base, library) = test_view(&[]);
+        library.playlists.write().clear();
+        *library.is_done.write() = true;
+        let mut playlist = owned_by(owner, false);
+        playlist.name = "Mix".into();
+        playlist.snapshot_id = "s0".into();
+        playlist.tracks = Some(Vec::new());
+        let queue = base.queue.clone();
+        (
+            PlaylistView::new(queue, library.clone(), &playlist),
+            library,
+        )
+    }
+
+    fn press(view: &mut PlaylistView, cmd: &Command) -> Result<CommandResult, String> {
+        let mut siv = Cursive::new();
+        view.on_command(&mut siv, cmd)
+    }
+
+    /// Take every queued job off the writer, without sending anything (the run closure is
+    /// the test's own): its playlist id and whether it is a follow.
+    fn drain_jobs(library: &Library) -> Vec<(Option<String>, bool)> {
+        let mut jobs = Vec::new();
+        while library
+            .writer
+            .step(|job, _| {
+                jobs.push((
+                    job.playlist_id.clone(),
+                    matches!(job.kind, crate::playlist_writer::JobKind::Follow { .. }),
+                ));
+                true
+            })
+            .is_some()
+        {}
+        jobs
+    }
+
+    #[test]
+    fn save_view_refuses_while_the_library_syncs() {
+        // Own and stored too: the sync check comes first.
+        let (mut view, library) = save_view_env("me");
+        *library.playlists.write() = vec![view.playlist.clone()];
+        *library.is_done.write() = false;
+        assert_eq!(save_view_check(&library, &view.playlist), SaveView::Syncing);
+        let result = press(&mut view, &Command::SaveView);
+        assert_eq!(result.err().as_deref(), Some(SYNCING_NOTE));
+        assert_eq!(SYNCING_NOTE, "Library is still syncing, try again");
+        assert_eq!(library.writer.pending(), 0, "nothing queued");
+    }
+
+    #[test]
+    fn save_view_refuses_an_own_playlist() {
+        // Pending and stored too: the owner check comes before both.
+        let (mut view, library) = save_view_env("me");
+        *library.playlists.write() = vec![view.playlist.clone()];
+        library.queue_pin("p", true);
+        assert_eq!(save_view_check(&library, &view.playlist), SaveView::Own);
+        let result = press(&mut view, &Command::SaveView);
+        assert_eq!(result.err().as_deref(), Some(OWN_NOTE));
+        assert_eq!(OWN_NOTE, "This is your own playlist");
+        assert_eq!(
+            drain_jobs(&library),
+            [(Some("p".into()), false)],
+            "only the pin"
+        );
+    }
+
+    #[test]
+    fn save_view_refuses_while_a_write_is_pending() {
+        // Stored too: the pending check comes before the saved one.
+        let (mut view, library) = save_view_env("other");
+        *library.playlists.write() = vec![view.playlist.clone()];
+        library.queue_pin("p", true);
+        assert_eq!(save_view_check(&library, &view.playlist), SaveView::Pending);
+        let result = press(&mut view, &Command::SaveView);
+        assert_eq!(result.err().as_deref(), Some(PENDING_NOTE));
+        assert_eq!(PENDING_NOTE, "A change to this playlist is still pending");
+        assert_eq!(
+            drain_jobs(&library),
+            [(Some("p".into()), false)],
+            "only the pin"
+        );
+    }
+
+    #[test]
+    fn save_view_says_already_in_your_library() {
+        let (mut view, library) = save_view_env("other");
+        *library.playlists.write() = vec![view.playlist.clone()];
+        assert_eq!(
+            save_view_check(&library, &view.playlist),
+            SaveView::AlreadySaved
+        );
+        let result = press(&mut view, &Command::SaveView);
+        assert_eq!(result.err().as_deref(), Some(SAVED_NOTE));
+        assert_eq!(SAVED_NOTE, "Already in your library");
+        assert_eq!(library.writer.pending(), 0, "nothing queued");
+    }
+
+    #[test]
+    fn save_view_queues_one_follow() {
+        let (mut view, library) = save_view_env("other");
+        assert_eq!(save_view_check(&library, &view.playlist), SaveView::Follow);
+        assert_eq!(library.writer.pending(), 0, "the check queues nothing");
+        let result = press(&mut view, &Command::SaveView);
+        assert!(matches!(result, Ok(CommandResult::Consumed(None))));
+        assert_eq!(drain_jobs(&library), [(Some("p".into()), true)]);
+    }
+
+    #[test]
+    fn two_quick_presses_queue_one_follow() {
+        let (mut view, library) = save_view_env("other");
+        let first = press(&mut view, &Command::SaveView);
+        assert!(matches!(first, Ok(CommandResult::Consumed(None))));
+        let second = press(&mut view, &Command::SaveView);
+        assert_eq!(second.err().as_deref(), Some(PENDING_NOTE));
+        assert_eq!(drain_jobs(&library), [(Some("p".into()), true)]);
+    }
+
+    #[cfg(feature = "share_clipboard")]
+    #[test]
+    fn share_view_shares_the_playlist_url() {
+        use crate::traits::ListItem;
+        let (view, _library) = save_view_env("other");
+        assert_eq!(view.view_share_url(), view.playlist.share_url());
+        assert_eq!(
+            view.view_share_url().as_deref(),
+            Some("https://open.spotify.com/user/other/playlist/p")
+        );
     }
 
     #[test]

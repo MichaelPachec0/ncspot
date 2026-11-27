@@ -438,6 +438,29 @@ mod tests {
     }
 
     #[test]
+    fn a_radio_view_passes_save_view_to_its_playlist() {
+        let mut view = ready_view(playlist_outcome());
+        // A loaded library with no worker running: the follow stays queued, never sent.
+        *view.library.is_done.write() = true;
+        let mut siv = cursive::Cursive::new();
+        let result = view.on_command(&mut siv, &Command::SaveView);
+        assert!(matches!(result, Ok(CommandResult::Consumed(None))));
+        assert_eq!(view.library.writer.pending(), 1);
+        assert!(view.library.writer.is_pending("37i9dQZF1E8NeHo7e0HSUA"));
+    }
+
+    #[test]
+    fn save_view_while_loading_is_not_handled() {
+        let (mut view, _gate, _redrawn) = gated_view(playlist_outcome());
+        draw(&mut view);
+        *view.library.is_done.write() = true;
+        let mut siv = cursive::Cursive::new();
+        let result = view.on_command(&mut siv, &Command::SaveView);
+        assert!(matches!(result, Ok(CommandResult::Ignored)));
+        assert_eq!(view.library.writer.pending(), 0, "nothing queued");
+    }
+
+    #[test]
     fn commands_reach_the_inner_view_once_ready() {
         let mut view = ready_view(tracks_outcome());
         let mut siv = cursive::Cursive::new();
