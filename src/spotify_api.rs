@@ -1976,6 +1976,7 @@ impl RadioCalls for WebApi {
     }
 
     fn count_fallback(&self) {
+        // The inherent two-argument method of the same name, for the recommendations area.
         Self::count_fallback(self, Area::Recommendations);
     }
 }

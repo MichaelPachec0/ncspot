@@ -224,7 +224,8 @@ pub(crate) mod fake {
         /// Every call sent, in order: `seed <uri>`, `station <uri>`, `read <id>`,
         /// `lookup <uri> <uri> ...`.
         pub calls: Mutex<Vec<String>>,
-        pub latched: Mutex<Vec<Area>>,
+        /// Every latch, in order: the area and the class of the error it was given.
+        pub latched: Mutex<Vec<(Area, &'static str)>>,
         pub ok: AtomicUsize,
         pub fallback: AtomicUsize,
     }
@@ -271,6 +272,11 @@ pub(crate) mod fake {
         }
 
         pub(crate) fn latched(&self) -> Vec<Area> {
+            self.latched.lock().iter().map(|(area, _)| *area).collect()
+        }
+
+        /// Every latch with the class of its error (the status bar reason).
+        pub(crate) fn latches(&self) -> Vec<(Area, &'static str)> {
             self.latched.lock().clone()
         }
 
@@ -282,6 +288,12 @@ pub(crate) mod fake {
             self.fallback.load(Ordering::SeqCst)
         }
     }
+
+    // A fetch thread owns the fake (Task 7), so it must stay `Send`.
+    const _: fn() = || {
+        fn is_send<T: Send>() {}
+        is_send::<FakeCalls>();
+    };
 
     impl RadioCalls for FakeCalls {
         fn usable(&self, area: Area) -> bool {
@@ -325,8 +337,8 @@ pub(crate) mod fake {
                 .expect("a scripted lookup answer")
         }
 
-        fn latch(&self, area: Area, _err: &InternalError) {
-            self.latched.lock().push(area);
+        fn latch(&self, area: Area, err: &InternalError) {
+            self.latched.lock().push((area, err.class()));
         }
 
         fn count_ok(&self) {
@@ -463,6 +475,25 @@ mod tests {
         radio_station(fake, PLAYLIST_URI, &yes)
     }
 
+    /// Run `path` with a `wanted` that answers yes; also give how often it was asked.
+    fn counting_wanted(path: impl FnOnce(&dyn Fn() -> bool) -> Radio) -> (Radio, usize) {
+        let asked = Cell::new(0);
+        let wanted = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        let radio = path(&wanted);
+        (radio, asked.get())
+    }
+
+    fn counted_playlist_path(fake: &FakeCalls) -> (Radio, usize) {
+        counting_wanted(|wanted| radio_playlist(fake, SEED, wanted))
+    }
+
+    fn counted_station_path(fake: &FakeCalls) -> (Radio, usize) {
+        counting_wanted(|wanted| radio_station(fake, PLAYLIST_URI, wanted))
+    }
+
     /// A fake whose seed call names the radio playlist, for the step 3 rows.
     fn seeded() -> FakeCalls {
         FakeCalls::new().seed_answer(Ok(Some(RADIO_ID.to_string())))
@@ -478,15 +509,17 @@ mod tests {
     #[test]
     fn playlist_step1_recommendations_unusable_goes_to_the_web_api() {
         let fake = FakeCalls::new().usable_answers(Area::Recommendations, &[false]);
-        let radio = playlist_path(&fake);
+        let (radio, wanted) = counted_playlist_path(&fake);
         assert_eq!(outcome(&radio, &fake), ("web".into(), vec![], 0, 0, vec![]));
+        assert_eq!(wanted, 0, "wanted asked");
     }
 
     #[test]
     fn playlist_step1_playlists_unusable_goes_to_the_web_api() {
         let fake = FakeCalls::new().usable_answers(Area::Playlists, &[false]);
-        let radio = playlist_path(&fake);
+        let (radio, wanted) = counted_playlist_path(&fake);
         assert_eq!(outcome(&radio, &fake), ("web".into(), vec![], 0, 0, vec![]));
+        assert_eq!(wanted, 0, "wanted asked");
     }
 
     // ---- Radio playlist path, step 2 (seed) ----
@@ -494,7 +527,7 @@ mod tests {
     #[test]
     fn playlist_step2_seed_names_a_playlist_goes_on_to_the_read() {
         let fake = seeded().read_answer(Ok((good_head(), good_items())));
-        let radio = playlist_path(&fake);
+        let (radio, wanted) = counted_playlist_path(&fake);
         assert_eq!(
             outcome(&radio, &fake),
             (
@@ -505,6 +538,7 @@ mod tests {
                 vec![seed_call(), read_call()]
             )
         );
+        assert_eq!(wanted, 1, "wanted asked");
     }
 
     #[test]
@@ -530,6 +564,10 @@ mod tests {
                 1,
                 vec![seed_call()]
             )
+        );
+        assert_eq!(
+            fake.latches(),
+            vec![(Area::Recommendations, "protocol changed")]
         );
     }
 
@@ -598,7 +636,7 @@ mod tests {
     #[test]
     fn playlist_step3_a_real_item_gives_the_playlist() {
         let fake = seeded().read_answer(Ok((good_head(), good_items())));
-        let radio = playlist_path(&fake);
+        let (radio, wanted) = counted_playlist_path(&fake);
         assert_eq!(
             outcome(&radio, &fake),
             (
@@ -614,6 +652,7 @@ mod tests {
         };
         assert_eq!(playlist.num_tracks, 2);
         assert_eq!(playlist.snapshot_id, "cmV2");
+        assert_eq!(wanted, 1, "wanted asked");
     }
 
     #[test]
@@ -650,6 +689,7 @@ mod tests {
                 vec![seed_call(), read_call()]
             )
         );
+        assert_eq!(fake.latches(), vec![(Area::Playlists, "protocol changed")]);
     }
 
     #[test]
@@ -719,15 +759,17 @@ mod tests {
     #[test]
     fn station_step1_recommendations_unusable_goes_to_the_web_api() {
         let fake = FakeCalls::new().usable_answers(Area::Recommendations, &[false]);
-        let radio = station_path(&fake);
+        let (radio, wanted) = counted_station_path(&fake);
         assert_eq!(outcome(&radio, &fake), ("web".into(), vec![], 0, 0, vec![]));
+        assert_eq!(wanted, 0, "wanted asked");
     }
 
     #[test]
     fn station_step1_metadata_unusable_goes_to_the_web_api() {
         let fake = FakeCalls::new().usable_answers(Area::Metadata, &[false]);
-        let radio = station_path(&fake);
+        let (radio, wanted) = counted_station_path(&fake);
         assert_eq!(outcome(&radio, &fake), ("web".into(), vec![], 0, 0, vec![]));
+        assert_eq!(wanted, 0, "wanted asked");
     }
 
     // ---- Station path, step 2 (station) ----
@@ -735,7 +777,7 @@ mod tests {
     #[test]
     fn station_step2_track_uris_go_on_to_the_lookup() {
         let fake = stationed().lookup_answer(Ok(vec![track(T1), track(T2)]));
-        let radio = station_path(&fake);
+        let (radio, wanted) = counted_station_path(&fake);
         assert_eq!(
             outcome(&radio, &fake),
             (
@@ -746,6 +788,7 @@ mod tests {
                 vec![station_call(), lookup_call(&[T1, T2])]
             )
         );
+        assert_eq!(wanted, 1, "wanted asked");
     }
 
     #[test]
@@ -771,6 +814,10 @@ mod tests {
                 1,
                 vec![station_call()]
             )
+        );
+        assert_eq!(
+            fake.latches(),
+            vec![(Area::Recommendations, "protocol changed")]
         );
     }
 
@@ -829,7 +876,7 @@ mod tests {
     #[test]
     fn station_step3_a_track_gives_the_tracks() {
         let fake = stationed().lookup_answer(Ok(vec![track(T2)]));
-        let radio = station_path(&fake);
+        let (radio, wanted) = counted_station_path(&fake);
         assert_eq!(
             outcome(&radio, &fake),
             (
@@ -840,6 +887,7 @@ mod tests {
                 vec![station_call(), lookup_call(&[T1, T2])]
             )
         );
+        assert_eq!(wanted, 1, "wanted asked");
     }
 
     #[test]
@@ -872,6 +920,7 @@ mod tests {
                 vec![station_call(), lookup_call(&[T1, T2])]
             )
         );
+        assert_eq!(fake.latches(), vec![(Area::Metadata, "protocol changed")]);
     }
 
     #[test]
@@ -1069,37 +1118,44 @@ mod tests {
     fn step_one_makes_no_call_when_an_area_is_unusable() {
         for area in [Area::Recommendations, Area::Playlists] {
             let fake = FakeCalls::new().usable_answers(area, &[false]);
-            let radio = playlist_path(&fake);
+            let (radio, wanted) = counted_playlist_path(&fake);
             assert_eq!(
                 outcome(&radio, &fake),
                 ("web".into(), vec![], 0, 0, vec![]),
                 "playlist path, {area:?} unusable"
             );
+            assert_eq!(wanted, 0, "playlist path, {area:?} unusable");
         }
         for area in [Area::Recommendations, Area::Metadata] {
             let fake = FakeCalls::new().usable_answers(area, &[false]);
-            let radio = station_path(&fake);
+            let (radio, wanted) = counted_station_path(&fake);
             assert_eq!(
                 outcome(&radio, &fake),
                 ("web".into(), vec![], 0, 0, vec![]),
                 "station path, {area:?} unusable"
             );
+            assert_eq!(wanted, 0, "station path, {area:?} unusable");
         }
     }
 
     #[test]
     fn an_unparsable_seed_goes_to_the_web_api_uncounted() {
         let fake = FakeCalls::new();
-        let radio = radio_playlist(&fake, "spotify:track:short", &yes);
+        let (radio, wanted) =
+            counting_wanted(|wanted| radio_playlist(&fake, "spotify:track:short", wanted));
         assert_eq!(outcome(&radio, &fake), ("web".into(), vec![], 0, 0, vec![]));
         assert!(fake.asked().is_empty());
+        assert_eq!(wanted, 0);
 
         let fake = FakeCalls::new();
-        let radio = radio_station(&fake, "nonsense", &yes);
+        let (radio, wanted) = counting_wanted(|wanted| radio_station(&fake, "nonsense", wanted));
         assert_eq!(outcome(&radio, &fake), ("web".into(), vec![], 0, 0, vec![]));
         assert!(fake.asked().is_empty());
+        assert_eq!(wanted, 0);
     }
 
+    // Only proves the decision passes the lookup's list through; the order and omission
+    // guarantee itself lives in the batch lookup (`tracks_once`).
     #[test]
     fn the_station_lookup_keeps_order_and_leaves_unknown_tracks_out() {
         // The station gives three uris; the lookup knows the first and the third.
