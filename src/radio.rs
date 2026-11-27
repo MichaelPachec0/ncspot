@@ -37,6 +37,16 @@ pub enum Radio {
     Dropped,
 }
 
+/// What the Web API recommendations of an item came to.
+pub enum WebSimilar {
+    /// The recommended tracks, with the title of the view that shows them.
+    Tracks { title: String, tracks: Vec<Track> },
+    /// No seeds, or an answer without tracks.
+    Nothing,
+    /// The call, or loading the seeds, failed.
+    Failed,
+}
+
 /// The calls, latch and counts the radio decision uses: the [crate::spotify_api::WebApi] in
 /// the app, a fake in tests. Every call is sent once (no retry, no rate-limit wait).
 #[cfg_attr(not(test), allow(dead_code))]

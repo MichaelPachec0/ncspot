@@ -14,6 +14,8 @@ use crate::model::album::Album;
 use crate::model::artist::Artist;
 use crate::model::playable::Playable;
 use crate::queue::Queue;
+use crate::radio::WebSimilar;
+use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
 use crate::ui::listview::ListView;
 
@@ -79,6 +81,25 @@ impl Track {
 
     pub fn duration_str(&self) -> String {
         ms_to_hms(self.duration)
+    }
+
+    /// The Web API recommendations seeded by this track, as data.
+    pub(crate) fn web_similar(&mut self, spotify: &Spotify) -> WebSimilar {
+        let Some(id) = &self.id else {
+            return WebSimilar::Nothing;
+        };
+        match spotify.api.recommendations(None, None, Some(vec![id])) {
+            Err(_) => WebSimilar::Failed,
+            Ok(r) if r.tracks.is_empty() => WebSimilar::Nothing,
+            Ok(r) => WebSimilar::Tracks {
+                title: format!(
+                    "Similar to \"{} - {}\"",
+                    self.artists.join(", "),
+                    self.title
+                ),
+                tracks: r.tracks.iter().map(Self::from).collect(),
+            },
+        }
     }
 }
 
@@ -273,32 +294,18 @@ impl ListItem for Track {
         queue: Arc<Queue>,
         library: Arc<Library>,
     ) -> Option<Box<dyn ViewExt>> {
-        let spotify = queue.get_spotify();
-
-        let recommendations: Option<Vec<Self>> = if let Some(id) = &self.id {
-            spotify
-                .api
-                .recommendations(None, None, Some(vec![id]))
-                .ok()
-                .map(|r| r.tracks)
-                .map(|tracks| tracks.iter().map(Self::from).collect())
-        } else {
-            None
-        };
-
-        recommendations.map(|tracks| {
-            ListView::new(
-                Arc::new(RwLock::new(tracks)),
-                queue.clone(),
-                library.clone(),
-            )
-            .with_title(&format!(
-                "Similar to \"{} - {}\"",
-                self.artists.join(", "),
-                self.title
-            ))
-            .into_boxed_view_ext()
-        })
+        match self.web_similar(&queue.get_spotify()) {
+            WebSimilar::Tracks { title, tracks } => Some(
+                ListView::new(
+                    Arc::new(RwLock::new(tracks)),
+                    queue.clone(),
+                    library.clone(),
+                )
+                .with_title(&title)
+                .into_boxed_view_ext(),
+            ),
+            _ => None,
+        }
     }
 
     fn share_url(&self) -> Option<String> {
@@ -346,5 +353,70 @@ impl ListItem for Track {
 
     fn as_listitem(&self) -> Box<dyn ListItem> {
         Box::new(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::events::EventManager;
+    use crate::radio::WebSimilar;
+    use crate::spotify::Spotify;
+
+    // Spotify::new_for_test has no token, so any Web call made here fails before it is sent
+    // (nothing reaches the network); a test relies on that only where it says so.
+    fn spotify() -> Spotify {
+        let cfg = Config::new_for_test();
+        Spotify::new_for_test(cfg, EventManager::new_for_test())
+    }
+
+    #[test]
+    fn track_web_similar_is_nothing_without_an_id() {
+        let mut t = Track {
+            id: None,
+            uri: String::new(),
+            title: "T".into(),
+            track_number: 1,
+            disc_number: 1,
+            duration: 0,
+            artists: vec![],
+            artist_ids: vec![],
+            album: None,
+            album_id: None,
+            album_artists: vec![],
+            cover_url: None,
+            url: String::new(),
+            added_at: None,
+            list_index: 0,
+            is_local: true,
+            is_playable: Some(true),
+        };
+        assert!(matches!(t.web_similar(&spotify()), WebSimilar::Nothing));
+    }
+
+    #[test]
+    fn track_web_similar_is_failed_when_the_call_fails() {
+        let mut t = Track {
+            id: Some("4uLU6hMCjMI75M1A2tKUQC".into()),
+            uri: String::new(),
+            title: "T".into(),
+            track_number: 1,
+            disc_number: 1,
+            duration: 0,
+            artists: vec![],
+            artist_ids: vec![],
+            album: None,
+            album_id: None,
+            album_artists: vec![],
+            cover_url: None,
+            url: String::new(),
+            added_at: None,
+            list_index: 0,
+            is_local: false,
+            is_playable: Some(true),
+        };
+        // No token in the test Spotify: the Web call fails before it is sent.
+        assert!(matches!(t.web_similar(&spotify()), WebSimilar::Failed));
     }
 }

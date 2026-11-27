@@ -18,6 +18,7 @@ use crate::model::playable::Playable;
 use crate::model::track::Track;
 use crate::playlist_edit::{self, EditError};
 use crate::queue::Queue;
+use crate::radio::WebSimilar;
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
 use crate::ui::{listview::ListView, playlist::PlaylistView};
@@ -390,6 +391,41 @@ impl Playlist {
             })
         }
     }
+
+    /// The Web API recommendations seeded by this playlist's tracks, as data. Loads the
+    /// tracks first.
+    pub(crate) fn web_similar(&mut self, spotify: &Spotify) -> WebSimilar {
+        self.load_tracks(spotify);
+        const MAX_SEEDS: usize = 5;
+        let Some(tracks) = self.tracks.as_ref() else {
+            return WebSimilar::Failed;
+        };
+        let track_ids: Vec<String> = tracks
+            .iter()
+            .filter_map(|t| t.id())
+            // only select unique tracks
+            .collect::<HashSet<_>>()
+            .into_iter()
+            // spotify allows at max 5 seed items, so choose them at random
+            .sample(&mut rng(), MAX_SEEDS);
+
+        if track_ids.is_empty() {
+            return WebSimilar::Nothing;
+        }
+
+        match spotify.api.recommendations(
+            None,
+            None,
+            Some(track_ids.iter().map(|t| t.as_ref()).collect()),
+        ) {
+            Err(_) => WebSimilar::Failed,
+            Ok(r) if r.tracks.is_empty() => WebSimilar::Nothing,
+            Ok(r) => WebSimilar::Tracks {
+                title: format!("Similar to Tracks in \"{}\"", self.name),
+                tracks: r.tracks.iter().map(Track::from).collect(),
+            },
+        }
+    }
 }
 
 impl From<&SimplifiedPlaylist> for Playlist {
@@ -539,44 +575,18 @@ impl ListItem for Playlist {
         queue: Arc<Queue>,
         library: Arc<Library>,
     ) -> Option<Box<dyn ViewExt>> {
-        self.load_tracks(&queue.get_spotify());
-        const MAX_SEEDS: usize = 5;
-        let track_ids: Vec<String> = self
-            .tracks
-            .as_ref()?
-            .iter()
-            .filter_map(|t| t.id())
-            // only select unique tracks
-            .collect::<HashSet<_>>()
-            .into_iter()
-            // spotify allows at max 5 seed items, so choose them at random
-            .sample(&mut rng(), MAX_SEEDS);
-
-        if track_ids.is_empty() {
-            return None;
+        match self.web_similar(&queue.get_spotify()) {
+            WebSimilar::Tracks { title, tracks } => Some(
+                ListView::new(
+                    Arc::new(RwLock::new(tracks)),
+                    queue.clone(),
+                    library.clone(),
+                )
+                .with_title(&title)
+                .into_boxed_view_ext(),
+            ),
+            _ => None,
         }
-
-        let spotify = queue.get_spotify();
-        let recommendations: Option<Vec<Track>> = spotify
-            .api
-            .recommendations(
-                None,
-                None,
-                Some(track_ids.iter().map(|t| t.as_ref()).collect()),
-            )
-            .ok()
-            .map(|r| r.tracks)
-            .map(|tracks| tracks.iter().map(Track::from).collect());
-
-        recommendations.map(|tracks| {
-            ListView::new(
-                Arc::new(RwLock::new(tracks)),
-                queue.clone(),
-                library.clone(),
-            )
-            .with_title(&format!("Similar to Tracks in \"{}\"", self.name))
-            .into_boxed_view_ext()
-        })
     }
 
     fn share_url(&self) -> Option<String> {
@@ -748,5 +758,35 @@ mod tests {
         let mut p = unknown();
         assert!(!p.store_loaded(None));
         assert!(p.tracks_unknown && p.tracks.is_none() && p.snapshot_id.is_empty());
+    }
+
+    #[test]
+    fn playlist_web_similar_is_nothing_without_track_ids() {
+        let mut p = unknown();
+        // A snapshot and loaded tracks: nothing is reloaded, no call is made.
+        p.snapshot_id = "s".into();
+        p.tracks = Some(Vec::new());
+        let spotify = crate::spotify::Spotify::new_for_test(
+            crate::config::Config::new_for_test(),
+            crate::events::EventManager::new_for_test(),
+        );
+        assert!(matches!(
+            p.web_similar(&spotify),
+            crate::radio::WebSimilar::Nothing
+        ));
+    }
+
+    #[test]
+    fn playlist_web_similar_is_failed_when_tracks_cannot_load() {
+        let mut p = unknown();
+        let spotify = crate::spotify::Spotify::new_for_test(
+            crate::config::Config::new_for_test(),
+            crate::events::EventManager::new_for_test(),
+        );
+        // No token in the test Spotify: the load fails and leaves tracks unloaded.
+        assert!(matches!(
+            p.web_similar(&spotify),
+            crate::radio::WebSimilar::Failed
+        ));
     }
 }
