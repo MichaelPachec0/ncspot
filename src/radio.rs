@@ -1913,15 +1913,18 @@ mod fetch_tests {
         assert_eq!(describe(b.outcome()), "failed");
     }
 
-    /// A Web function that reports when it starts loading its seeds, waits for the returned
-    /// gate (the track load), then sends its request; the flag says whether it was sent.
-    #[allow(clippy::type_complexity)]
-    fn loading_web() -> (
-        impl FnOnce(&WebRequest<'_>) -> WebSimilar + Send + 'static,
-        Receiver<()>,
-        Sender<()>,
-        Arc<AtomicUsize>,
-    ) {
+    /// What `loading_web` hands out: the Web function, the signal that it started loading its
+    /// seeds, the gate that ends that load, and the count of requests it sent.
+    struct LoadingWeb<W> {
+        web: W,
+        loading: Receiver<()>,
+        gate: Sender<()>,
+        sent: Arc<AtomicUsize>,
+    }
+
+    /// A Web function that reports when it starts loading its seeds, waits for the gate (the
+    /// track load), then sends its request; the count says whether it was sent.
+    fn loading_web() -> LoadingWeb<impl FnOnce(&WebRequest<'_>) -> WebSimilar + Send + 'static> {
         let (loading, loading_rx) = mpsc::channel();
         let (gate, gate_rx) = mpsc::channel::<()>();
         let sent = Arc::new(AtomicUsize::new(0));
@@ -1936,13 +1939,23 @@ mod fetch_tests {
                 })
                 .unwrap_or(WebSimilar::Dropped)
         };
-        (web, loading_rx, gate, sent)
+        LoadingWeb {
+            web,
+            loading: loading_rx,
+            gate,
+            sent,
+        }
     }
 
     #[test]
     fn a_second_fetch_is_not_held_up_while_the_first_loads_its_seeds() {
         let registry = Registry::new();
-        let (first, loading, gate, sent) = loading_web();
+        let LoadingWeb {
+            web: first,
+            loading,
+            gate,
+            sent,
+        } = loading_web();
         let (redraw_a, redrawn_a) = redraw_signal();
         let a = fetch_with(&registry, FakeCalls::new(), Seed::WebOnly, first, redraw_a);
         loading.recv_timeout(WAIT).unwrap();
@@ -1964,7 +1977,12 @@ mod fetch_tests {
     #[test]
     fn not_wanted_after_the_seed_load_sends_no_request() {
         let registry = Registry::new();
-        let (web, loading, gate, sent) = loading_web();
+        let LoadingWeb {
+            web,
+            loading,
+            gate,
+            sent,
+        } = loading_web();
         let (redraw, redrawn) = redraw_signal();
         let view = fetch_with(&registry, FakeCalls::new(), Seed::WebOnly, web, redraw);
         loading.recv_timeout(WAIT).unwrap();

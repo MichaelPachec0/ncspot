@@ -529,8 +529,10 @@ count against the Web API client ID's rate limit.
   `metadata` (for playlists) to be on. `similar` uses the Web API instead when
   `recommendations` or the area it needs is off or was switched to the Web API
   after an internal API change (see below), and when the internal API gives no
-  usable radio: no radio playlist or station tracks for the item, none of its
-  tracks available, or a radio playlist of more than 200 items. A rate limit or
+  usable radio: it has no radio playlist or station tracks for the item, it
+  refuses the call or does not know the item, ncspot is not connected, or the
+  answer cannot be used (none of its tracks available, or a radio playlist of
+  more than 200 items). A rate limit or
   a network failure on the radio calls does not fall back: the view shows
   `Radio is not available right now`.
 - Changes to `internal_api` or `[internal_api_areas]` take effect after a

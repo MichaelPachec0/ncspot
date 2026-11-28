@@ -2572,10 +2572,11 @@ mod test {
         assert_eq!(uris_to_fetch(&items(201), &known, None).len(), 201);
     }
 
-    /// The seed and station calls of `impl RadioCalls for WebApi` go through `radio_call`
-    /// (the read and the lookup through `playlist_playables_once` and `tracks_once`, pinned by
-    /// the tests around this one): a transient error is not sent again, a rate limit is not
-    /// waited for, and a success counts nothing.
+    /// The seed and station calls of `impl RadioCalls for WebApi` go through `radio_call`: a
+    /// transient error is not sent again, a rate limit is not waited for, and a success counts
+    /// nothing. The read and the lookup use `playlist_playables_once` and `tracks_once`; the
+    /// tests around this one pin those once forms, but that the read and the lookup call them
+    /// is checked by reading, not by a test.
     #[test]
     fn a_radio_call_is_sent_once_and_uncounted() {
         use std::sync::atomic::AtomicUsize;

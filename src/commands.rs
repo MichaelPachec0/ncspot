@@ -30,7 +30,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The commands that only a view handles: the default handler refuses them as unsupported in
-/// this view. The one list of them, matched by the default handler and by [unsupported_here].
+/// this view. The one list of them, matched by the default handler and by `unsupported_here`.
 macro_rules! unsupported_commands {
     () => {
         Command::Queue
