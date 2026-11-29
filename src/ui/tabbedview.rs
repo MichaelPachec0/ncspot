@@ -435,6 +435,7 @@ impl ViewExt for TabbedView {
             .collect();
         Some(crate::harness::HarnessState {
             view: "tabs".into(),
+            state: None,
             tab: self
                 .tabs
                 .get(self.selected)

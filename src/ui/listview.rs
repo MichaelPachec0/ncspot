@@ -9,6 +9,7 @@ use cursive::event::{Callback, Event, EventResult, MouseButton, MouseEvent};
 use cursive::theme::{ColorStyle, ColorType, PaletteColor};
 use cursive::traits::View;
 use cursive::view::scroll;
+use cursive::views::NamedView;
 use cursive::{Cursive, Printer, Rect, Vec2, XY};
 use unicode_width::UnicodeWidthStr;
 
@@ -56,6 +57,9 @@ pub struct ListView<I: ListItem> {
     library: Arc<Library>,
     pagination: Pagination<I>,
     title: String,
+    /// The playlist the list sits in, set by its playlist view: the menu of the selected row
+    /// offers to save and share it.
+    container: Option<Playlist>,
 }
 
 impl<I: ListItem> Scroller for ListView<I> {
@@ -83,6 +87,7 @@ impl<I: ListItem + Clone> ListView<I> {
             library,
             pagination: Pagination::default(),
             title: "".to_string(),
+            container: None,
         };
         result.try_paginate();
         result
@@ -91,6 +96,27 @@ impl<I: ListItem + Clone> ListView<I> {
     pub fn with_title(mut self, title: &str) -> Self {
         self.title = title.to_string();
         self
+    }
+
+    /// Set the playlist the list sits in (`None`: in none).
+    pub fn set_container(&mut self, playlist: Option<Playlist>) {
+        self.container = playlist;
+    }
+
+    #[cfg(test)]
+    pub fn container_for_test(&self) -> Option<&Playlist> {
+        self.container.as_ref()
+    }
+
+    /// The context menu of `target`. Only a menu of the selected row (`selected_row`, by key
+    /// or mouse) gets the container's entries; `open current` and `insert` do not.
+    fn context_menu(&self, target: &dyn ListItem, selected_row: bool) -> NamedView<ContextMenu> {
+        let container = if selected_row {
+            self.container.as_ref()
+        } else {
+            None
+        };
+        ContextMenu::new(target, self.queue.clone(), self.library.clone(), container)
     }
 
     pub fn get_pagination(&self) -> &Pagination<I> {
@@ -398,13 +424,11 @@ impl<I: ListItem + Clone> ListView<I> {
                 {
                     self.click_focus_to(y);
 
-                    let queue = self.queue.clone();
-                    let library = self.library.clone();
                     if let Some(target) = {
                         let content = self.content.read();
                         content.get(self.selected).map(|t| t.as_listitem())
                     } {
-                        let contextmenu = ContextMenu::new(&*target, queue, library);
+                        let contextmenu = self.context_menu(&*target, true);
                         return MouseHandleResult::Handled(EventResult::Consumed(Some(
                             Callback::from_fn_once(move |s| s.add_layer(contextmenu)),
                         )));
@@ -659,7 +683,7 @@ fn acts_on_selected_row(cmd: &Command) -> bool {
         | Command::Add
         | Command::Delete
         | Command::Goto(_) => true,
-        Command::Open(mode) | Command::ShowRecommendations(mode) => {
+        Command::Open(mode) | Command::Menu(mode) | Command::ShowRecommendations(mode) => {
             matches!(mode, TargetMode::Selected)
         }
         #[cfg(feature = "share_clipboard")]
@@ -678,6 +702,7 @@ impl<I: ListItem + Clone> ViewExt for ListView<I> {
         let content = self.content.read();
         Some(crate::harness::HarnessState {
             view: "list".into(),
+            state: None,
             tab: None,
             tabs: vec![tab_state(
                 &self.title,
@@ -863,10 +888,25 @@ impl<I: ListItem + Clone> ViewExt for ListView<I> {
                     return match view {
                         Some(view) => Ok(CommandResult::View(view)),
                         None => {
-                            let contextmenu = ContextMenu::new(&*target, queue, library);
+                            let selected_row = matches!(mode, TargetMode::Selected);
+                            let contextmenu = self.context_menu(&*target, selected_row);
                             Ok(CommandResult::Modal(Box::new(contextmenu)))
                         }
                     };
+                }
+            }
+            Command::Menu(mode) => {
+                let target: Option<Box<dyn ListItem>> = match mode {
+                    TargetMode::Current => self.queue.get_current().map(|t| t.as_listitem()),
+                    TargetMode::Selected => {
+                        let content = self.content.read();
+                        content.get(self.selected).map(|t| t.as_listitem())
+                    }
+                };
+                if let Some(target) = target {
+                    let selected_row = matches!(mode, TargetMode::Selected);
+                    let contextmenu = self.context_menu(&*target, selected_row);
+                    return Ok(CommandResult::Modal(Box::new(contextmenu)));
                 }
             }
             Command::Goto(mode) => {
@@ -957,7 +997,7 @@ impl<I: ListItem + Clone> ViewExt for ListView<I> {
                         return match view {
                             Some(view) => Ok(CommandResult::View(view)),
                             None => {
-                                let contextmenu = ContextMenu::new(target.as_ref(), queue, library);
+                                let contextmenu = self.context_menu(target.as_ref(), false);
                                 Ok(CommandResult::Modal(Box::new(contextmenu)))
                             }
                         };
@@ -1203,8 +1243,13 @@ mod draw_test {
         fn toggle_saved(&mut self, _library: &Library) {}
         fn save(&mut self, _library: &Library) {}
         fn unsave(&mut self, _library: &Library) {}
-        fn open(&self, _queue: Arc<Queue>, _library: Arc<Library>) -> Option<Box<dyn ViewExt>> {
+        fn open(&self, queue: Arc<Queue>, library: Arc<Library>) -> Option<Box<dyn ViewExt>> {
             self.assert_unlocked();
+            // A row whose id starts with "detail" has a detail view, like a playlist.
+            if self.id.starts_with("detail") {
+                let empty: Arc<RwLock<Vec<Self>>> = Arc::new(RwLock::new(Vec::new()));
+                return Some(Box::new(ListView::new(empty, queue, library)));
+            }
             None
         }
         fn share_url(&self) -> Option<String> {
@@ -1234,7 +1279,10 @@ mod draw_test {
         let cfg = Config::new_for_test();
         let ev = EventManager::new_for_test();
         let spotify = Spotify::new_for_test(cfg.clone(), ev.clone());
-        let library = Library::new_for_test(ev, spotify.clone(), cfg.clone());
+        let mut library = Library::new_for_test(ev, spotify.clone(), cfg.clone());
+        // A loaded library of user "me", so a playlist's menu offers Save.
+        Arc::get_mut(&mut library).unwrap().user_id = Some("me".into());
+        *library.is_done.write() = true;
         let queue = Arc::new(Queue::new(spotify, cfg, library.clone()));
         let cell = Arc::new(std::sync::OnceLock::new());
         let content = Arc::new(RwLock::new(
@@ -1306,6 +1354,96 @@ mod draw_test {
         list.on_command(&mut siv, &Command::Open(TargetMode::Selected))
             .unwrap();
         assert_eq!(content.read()[2].plays, 2);
+    }
+
+    fn detail_list() -> ListView<Probe> {
+        let (mut list, content) = probe_list(3);
+        content.write()[1].id = "detail1".into();
+        list.selected = 1;
+        list
+    }
+
+    fn modal_labels(result: Result<CommandResult, String>) -> Vec<String> {
+        let Ok(CommandResult::Modal(mut modal)) = result else {
+            panic!("expected a modal");
+        };
+        let menu = modal
+            .downcast_mut::<NamedView<ContextMenu>>()
+            .expect("the context menu");
+        menu.get_mut().labels_for_test()
+    }
+
+    fn mix() -> Playlist {
+        Playlist {
+            id: "p".into(),
+            name: "Mix".into(),
+            owner_id: "other".into(),
+            owner_name: None,
+            snapshot_id: "s0".into(),
+            num_tracks: 1,
+            tracks: Some(Vec::new()),
+            collaborative: false,
+            cover_url: None,
+            tracks_unknown: false,
+            web_loaded: false,
+        }
+    }
+
+    #[test]
+    fn open_selected_on_a_row_with_a_detail_view_opens_the_view() {
+        let mut list = detail_list();
+        let mut siv = cursive::Cursive::new();
+        let opened = list.on_command(&mut siv, &Command::Open(TargetMode::Selected));
+        assert!(matches!(opened, Ok(CommandResult::View(_))));
+    }
+
+    #[test]
+    fn menu_selected_on_a_row_with_a_detail_view_opens_the_menu() {
+        let mut list = detail_list();
+        let mut siv = cursive::Cursive::new();
+        let menu = list.on_command(&mut siv, &Command::Menu(TargetMode::Selected));
+        assert!(matches!(menu, Ok(CommandResult::Modal(_))));
+    }
+
+    #[test]
+    fn menu_selected_in_a_playlist_view_holds_the_container_entries() {
+        let mut list = detail_list();
+        list.set_container(Some(mix()));
+        let mut siv = cursive::Cursive::new();
+        let labels = modal_labels(list.on_command(&mut siv, &Command::Menu(TargetMode::Selected)));
+        assert!(
+            labels.iter().any(|l| l == "Save playlist \"Mix\""),
+            "{labels:?}"
+        );
+        #[cfg(feature = "share_clipboard")]
+        assert!(
+            labels.iter().any(|l| l == "Share playlist \"Mix\""),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn menu_current_holds_no_container_entries_and_nothing_playing_opens_nothing() {
+        let mut list = detail_list();
+        list.set_container(Some(mix()));
+        let mut siv = cursive::Cursive::new();
+        let none = list.on_command(&mut siv, &Command::Menu(TargetMode::Current));
+        assert!(!matches!(none, Ok(CommandResult::Modal(_))));
+        list.queue.append(Playable::Track(track("t1", &[])));
+        list.queue.play(0, false, false);
+        let labels = modal_labels(list.on_command(&mut siv, &Command::Menu(TargetMode::Current)));
+        assert!(
+            !labels.iter().any(|l| l.contains("playlist \"")),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn menu_selected_on_a_rule_row_does_nothing_like_open() {
+        let (mut list, _content) = list_of(vec![rule("A"), rule("B")]);
+        let mut siv = cursive::Cursive::new();
+        let menu = list.on_command(&mut siv, &Command::Menu(TargetMode::Selected));
+        assert!(matches!(menu, Ok(CommandResult::Consumed(None))));
     }
 
     #[test]
@@ -1862,5 +2000,79 @@ mod draw_test {
         assert_eq!(offset_y(&list), 31);
         list.move_focus_to(21);
         assert_eq!(offset_y(&list), 21);
+    }
+}
+
+#[cfg(test)]
+mod container_test {
+    use super::*;
+    use crate::config::Config;
+    use crate::events::EventManager;
+    use crate::spotify::Spotify;
+
+    const SAVE_MIX: &str = "Save playlist \"Mix\"";
+
+    /// A list of one track row inside playlist "Mix" (owned by someone else, not in the
+    /// library), over a loaded library of user "me" with no worker running.
+    fn list_in_a_playlist() -> ListView<Playable> {
+        let cfg = Config::new_for_test();
+        let ev = EventManager::new_for_test();
+        let spotify = Spotify::new_for_test(cfg.clone(), ev.clone());
+        let mut library = Library::new_for_test(ev, spotify.clone(), cfg.clone());
+        Arc::get_mut(&mut library).unwrap().user_id = Some("me".into());
+        *library.is_done.write() = true;
+        let queue = Arc::new(Queue::new(spotify, cfg, library.clone()));
+        let rows = vec![crate::playlist_items::placeholder(
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+        )];
+        let mut list = ListView::new(Arc::new(RwLock::new(rows)), queue, library);
+        list.set_container(Some(Playlist {
+            id: "p".into(),
+            name: "Mix".into(),
+            owner_id: "other".into(),
+            owner_name: None,
+            snapshot_id: "s0".into(),
+            num_tracks: 1,
+            tracks: Some(Vec::new()),
+            collaborative: false,
+            cover_url: None,
+            tracks_unknown: false,
+            web_loaded: false,
+        }));
+        list
+    }
+
+    fn has_save(labels: &[String]) -> bool {
+        labels.iter().any(|l| l == SAVE_MIX)
+    }
+
+    #[test]
+    fn open_current_and_insert_pass_no_container() {
+        let mut list = list_in_a_playlist();
+        let row = list.content.read()[0].clone();
+        // `open current` and `insert` build the menu as not for the selected row.
+        let other = list.context_menu(&row, false).get_mut().labels_for_test();
+        assert!(
+            !other.iter().any(|l| l.contains("playlist \"")),
+            "{other:?}"
+        );
+        let selected = list.context_menu(&row, true).get_mut().labels_for_test();
+        assert!(has_save(&selected), "{selected:?}");
+
+        // `open selected` on a track row: the menu of the selected row.
+        let mut siv = Cursive::new();
+        let Ok(CommandResult::Modal(mut modal)) =
+            list.on_command(&mut siv, &Command::Open(TargetMode::Selected))
+        else {
+            panic!("open selected opens the menu");
+        };
+        let menu = modal
+            .downcast_mut::<NamedView<ContextMenu>>()
+            .expect("the context menu");
+        assert!(has_save(&menu.get_mut().labels_for_test()));
+
+        // `open current` with nothing playing opens no menu at all.
+        let current = list.on_command(&mut siv, &Command::Open(TargetMode::Current));
+        assert!(!matches!(current, Ok(CommandResult::Modal(_))));
     }
 }

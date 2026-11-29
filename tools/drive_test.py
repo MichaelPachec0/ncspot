@@ -687,6 +687,7 @@ class SearchScenarioTest(unittest.TestCase):
             tabs.insert(top_at, {"name": "Top", "rows": top_rows})
         return {
             "view": "search",
+            "state": None,
             "title": title,
             "tab": tab,
             "tabs": tabs,
@@ -850,6 +851,205 @@ class SearchScenarioTest(unittest.TestCase):
     def test_a_rate_limited_internal_client_blocks_the_search(self):
         with self.assertRaises(drive.Blocked):
             self.run_with(throttled={"internal": True})
+
+
+class RadioScenarioTest(unittest.TestCase):
+    """The radio scenarios against fake dumps: no ncspot, no login."""
+
+    @staticmethod
+    def d(view="radio", state="playlist", title="Chill Mix", tab=None, rows=30, rec=0, plays=0, web=0, latched=False, throttled=None, fallback=0):
+        # The shape a live run dumps for a radio view: no tab bar, so `tab` is null and the
+        # one tab is unnamed.
+        return {
+            "view": view,
+            "state": state,
+            "title": title,
+            "tab": tab,
+            "tabs": [{"name": "", "rows": rows, "busy": False}],
+            "throttled": throttled or {},
+            "areas": {
+                "recommendations": {"internal_ok": rec, "fallback": fallback, "latched": latched},
+                "playlists": {"internal_ok": plays, "fallback": 0, "latched": False},
+            },
+            "web": {"shared": 0, "personal": web},
+        }
+
+    def fake(self, dumps, log):
+        """An instance that answers wait_settled and wait_radio from `dumps`, in order."""
+        base = self.d(view="search", state=None, title="Search", rec=0, plays=0)
+
+        class Inst:
+            base_dump = None
+
+            def send(self, cmd):
+                log.append(cmd)
+
+            def wait_settled(self, timeout):
+                return base_for(cmd_log=log)
+
+            def wait_radio(self, timeout, blocked_on=()):
+                log.append(("wait_radio", tuple(blocked_on)))
+                return dumps.pop(0)
+
+        def base_for(cmd_log):
+            # The search view, on the tab the last `move right` count reached.
+            return dict(base, tab=tabs[min(cmd_log.count("move right"), len(tabs) - 1)], tabs=[{"name": t, "rows": 5, "busy": False} for t in tabs], in_flight=0, pending_writes=0, quiet_ms=900)
+
+        tabs = ["Top", "Tracks", "Albums", "Artists", "Playlists", "Shows", "Episodes"]
+        return Inst()
+
+    class Args:
+        settle_timeout = 1
+
+    def run_radio(self, first, second=None, searched=None):
+        log = []
+        pauses = []
+        dumps = [first] + ([second] if second else [])
+        search = self.d(view="search", state=None, title="Search", tab="Top")
+        orig = (drive._search, drive.pause)
+        drive._search = lambda inst, args, **kw: search
+        drive.pause = lambda s: (pauses.append(s), log.append("pause"))
+        try:
+            drive.sc_radio(self.fake(dumps, log), self.Args())
+        finally:
+            drive._search, drive.pause = orig
+        return log, pauses
+
+    def good_track(self, **kw):
+        kw = {"rec": 1, "plays": 2, **kw}
+        return self.d(**kw)
+
+    def good_playlist(self, **kw):
+        return self.d(state="tracks", title='Similar to Tracks in "X"', rec=1, **kw)
+
+    def test_the_explicit_only_scenarios_are_in_neither_default_list(self):
+        self.assertEqual(drive.EXPLICIT_ONLY, {"radio", "radio_area_off"})
+        for play in (False, True):
+            names = drive.default_names(play)
+            for name in drive.EXPLICIT_ONLY:
+                self.assertIn(name, drive.SCENARIOS)
+                self.assertNotIn(name, names)
+        self.assertIn("search", drive.default_names(False))
+        self.assertIn("play", drive.default_names(True))
+
+    def test_the_radio_config_leaves_the_area_on_and_the_area_off_one_turns_it_off(self):
+        self.assertEqual(drive.SCENARIOS["radio"][0], {})
+        self.assertEqual(
+            drive.SCENARIOS["radio_area_off"][0], {"internal_api_areas": {"recommendations": False}}
+        )
+
+    def test_the_two_actions_run_in_order_with_a_pause_of_at_least_eight_seconds(self):
+        log, pauses = self.run_radio(self.good_track(), self.good_playlist())
+        sends = [c for c in log if isinstance(c, str)]
+        self.assertEqual(sends.count("similar selected"), 2)
+        self.assertEqual(pauses, [drive.RADIO_PAUSE])
+        self.assertGreaterEqual(drive.RADIO_PAUSE, 8.0)
+        first, second = [i for i, c in enumerate(sends) if c == "similar selected"]
+        self.assertLess(first, sends.index("pause"))
+        self.assertLess(sends.index("pause"), second)
+        self.assertIn("back", sends[first:second])
+
+    def test_a_radio_that_waits_for_the_internal_client_only(self):
+        log, _ = self.run_radio(self.good_track(), self.good_playlist())
+        self.assertIn(("wait_radio", ("internal",)), log)
+
+    def test_a_track_radio_that_is_a_station_or_empty_fails(self):
+        for state in ("tracks", "empty", "loading"):
+            with self.assertRaises(drive.Fail):
+                self.run_radio(self.good_track(state=state))
+
+    def test_a_track_radio_with_a_similar_to_title_fails(self):
+        with self.assertRaises(drive.Fail):
+            self.run_radio(self.good_track(title='Similar to "A - B"'))
+
+    def test_a_track_radio_with_no_rows_fails(self):
+        with self.assertRaises(drive.Fail):
+            self.run_radio(self.good_track(rows=0))
+
+    def test_a_track_radio_with_wrong_counts_fails(self):
+        for kw in ({"rec": 0}, {"rec": 2}, {"plays": 0}, {"web": 1}, {"fallback": 1}, {"latched": True}):
+            with self.assertRaises(drive.Fail, msg=str(kw)):
+                self.run_radio(self.good_track(**kw))
+
+    def test_a_rate_limited_internal_client_is_blocked(self):
+        with self.assertRaises(drive.Blocked):
+            self.run_radio(self.good_track(throttled={"internal": True}))
+
+    def test_a_playlist_radio_that_is_not_tracks_fails(self):
+        for state in ("playlist", "empty"):
+            with self.assertRaises(drive.Fail):
+                self.run_radio(self.good_track(), self.d(state=state, title='Similar to "X"', rec=1))
+
+    def test_a_playlist_radio_without_a_similar_to_title_fails(self):
+        with self.assertRaises(drive.Fail):
+            self.run_radio(self.good_track(), self.d(state="tracks", title="Chill Mix", rec=1))
+
+    def test_a_playlist_radio_with_wrong_counts_fails(self):
+        for kw in ({"rec": 0}, {"rec": 2}, {"web": 1}, {"fallback": 1}):
+            second = self.d(state="tracks", title='Similar to "X"', **{"rec": 1, **kw})
+            with self.assertRaises(drive.Fail, msg=str(kw)):
+                self.run_radio(self.good_track(), second)
+
+    def run_off(self, dump):
+        log = []
+        orig = drive._search
+        drive._search = lambda inst, args, **kw: self.d(view="search", state=None, title="Search", tab="Top")
+        try:
+            drive.sc_radio_area_off(self.fake([dump], log), self.Args())
+        finally:
+            drive._search = orig
+        return log
+
+    def web_dump(self, **kw):
+        return self.d(state="tracks", title='Similar to "A - B"', web=2, **kw)
+
+    def test_area_off_passes_on_the_web_path(self):
+        log = self.run_off(self.web_dump())
+        self.assertEqual([c for c in log if isinstance(c, str)].count("similar selected"), 1)
+        self.assertIn(("wait_radio", ("shared", "personal")), log)
+
+    def test_area_off_fails_on_an_internal_call_no_web_call_or_a_wrong_title(self):
+        for dump in (
+            self.web_dump(rec=1),
+            self.d(state="tracks", title='Similar to "A - B"', web=0),
+            self.d(state="tracks", title="Chill Mix", web=2),
+            self.d(state="playlist", title='Similar to "A - B"', web=2),
+        ):
+            with self.assertRaises(drive.Fail):
+                self.run_off(dump)
+
+    def test_area_off_is_blocked_on_an_empty_view_or_a_rate_limited_web_client(self):
+        for dump in (
+            self.d(state="empty", title="Radio", web=1),
+            self.web_dump(throttled={"shared": True}),
+            self.web_dump(throttled={"personal": True}),
+        ):
+            with self.assertRaises(drive.Blocked):
+                self.run_off(dump)
+
+    def test_radio_left_loading_needs_the_radio_view_past_loading(self):
+        self.assertFalse(drive.radio_left_loading(self.d(state="loading")))
+        self.assertFalse(drive.radio_left_loading(self.d(view="search", state=None)))
+        for state in ("playlist", "tracks", "empty"):
+            self.assertTrue(drive.radio_left_loading(self.d(state=state)))
+
+    def test_wait_radio_returns_past_loading_and_ends_at_its_timeout(self):
+        loading = dict(self.d(state="loading"), in_flight=0, pending_writes=0, quiet_ms=900)
+        ready = dict(self.d(state="tracks"), in_flight=0, pending_writes=0, quiet_ms=900)
+
+        class Fake:
+            def __init__(self, answers):
+                self.answers = list(answers)
+
+            def dump(self):
+                return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+        self.assertIs(drive.Instance.wait_radio(Fake([loading, loading, ready]), 5), ready)
+        with self.assertRaises(drive.Fail):
+            drive.Instance.wait_radio(Fake([loading]), 0)
+        limited = dict(loading, throttled={"internal": True})
+        with self.assertRaises(drive.Blocked):
+            drive.Instance.wait_radio(Fake([limited]), 0, blocked_on=["internal"])
 
 
 if __name__ == "__main__":

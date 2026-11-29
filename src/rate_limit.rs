@@ -1,6 +1,7 @@
 //! Rate-limit (HTTP 429) state of the Web API clients, and how it is shown to the user.
 
 use parking_lot::RwLock;
+use std::cell::Cell;
 use std::fmt;
 use std::ops::{Add, AddAssign};
 use std::sync::OnceLock;
@@ -92,6 +93,39 @@ pub fn is_ui_thread() -> bool {
     UI_THREAD
         .get()
         .is_some_and(|id| *id == thread::current().id())
+}
+
+thread_local! {
+    /// Whether a [NoWaits] guard is alive on this thread.
+    static NO_WAITS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A scope in which the current thread behaves as the UI thread does for rate limits: a
+/// rate-limited client is not waited for and nothing is sent again. The mark is cleared when
+/// the guard drops, also on unwind.
+pub struct NoWaits {
+    /// The mark as it was on entry, restored on drop, so nested guards keep the outer scope.
+    outer: bool,
+}
+
+impl NoWaits {
+    /// Mark the current thread as "no waits" until the returned guard drops.
+    pub fn enter() -> Self {
+        let outer = NO_WAITS.with(|mark| mark.replace(true));
+        Self { outer }
+    }
+}
+
+impl Drop for NoWaits {
+    fn drop(&mut self) {
+        NO_WAITS.with(|mark| mark.set(self.outer));
+    }
+}
+
+/// Whether the current thread may wait through a rate-limit window and send a call again:
+/// not on the UI thread and not inside a [NoWaits] scope.
+pub fn may_wait() -> bool {
+    !is_ui_thread() && !NO_WAITS.with(Cell::get)
 }
 
 /// Which Web API client a rate limit applies to.
@@ -676,6 +710,49 @@ mod test {
         .unwrap();
         assert!(set_here);
         assert!(!is_ui_thread());
+    }
+
+    #[test]
+    fn no_waits_is_set_inside_the_guard_and_cleared_after() {
+        // On a thread of its own: the test thread could be taken for the UI thread.
+        std::thread::spawn(|| {
+            assert!(may_wait());
+            {
+                let _guard = NoWaits::enter();
+                assert!(!may_wait());
+            }
+            assert!(may_wait());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn no_waits_is_cleared_after_a_panic_inside_it() {
+        std::thread::spawn(|| {
+            let unwound = std::panic::catch_unwind(|| {
+                let _guard = NoWaits::enter();
+                assert!(!may_wait());
+                panic!("inside the scope");
+            });
+            assert!(unwound.is_err());
+            assert!(may_wait());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn no_waits_is_not_seen_on_another_thread() {
+        std::thread::spawn(|| {
+            let _guard = NoWaits::enter();
+            assert!(!may_wait());
+            let elsewhere = std::thread::spawn(may_wait).join().unwrap();
+            assert!(elsewhere);
+            assert!(!may_wait());
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

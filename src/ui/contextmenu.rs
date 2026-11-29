@@ -4,6 +4,7 @@ use cursive::Cursive;
 use cursive::view::{Margins, ViewWrapper};
 use cursive::views::{Dialog, EditView, NamedView, ScrollView, SelectView};
 
+use crate::application::UserData;
 use crate::command::Command;
 use crate::commands::CommandResult;
 use crate::ext_traits::SelectViewExt;
@@ -19,6 +20,7 @@ use crate::spotify::PlayerEvent;
 use crate::traits::{ListItem, ViewExt};
 use crate::ui::layout::Layout;
 use crate::ui::modal::Modal;
+use crate::ui::playlist::{SaveView, save_view_check};
 use cursive::traits::{Finder, Nameable, Resizable};
 
 pub struct ContextMenu {
@@ -54,6 +56,8 @@ enum ContextMenuAction {
     TogglePin(String, bool),
     /// Rename the playlist with this id (a dialog asks for the name).
     Rename(String),
+    /// Run this command as a key press would, on the view under the menu.
+    RunCommand(Command),
 }
 
 impl ContextMenu {
@@ -68,6 +72,22 @@ impl ContextMenu {
                 },
             )
             .unwrap_or_default()
+    }
+
+    /// The command the entry `label` runs, if it runs one.
+    #[cfg(test)]
+    pub fn command_for_test(&mut self, label: &str) -> Option<Command> {
+        self.dialog
+            .call_on_name(
+                "contextmenu_select",
+                |v: &mut SelectView<ContextMenuAction>| {
+                    v.iter().find_map(|(l, action)| match action {
+                        ContextMenuAction::RunCommand(cmd) if l == label => Some(cmd.clone()),
+                        _ => None,
+                    })
+                },
+            )
+            .flatten()
     }
 
     pub fn add_track_dialog(library: Arc<Library>, track: Track) -> NamedView<AddToPlaylistMenu> {
@@ -240,7 +260,14 @@ impl ContextMenu {
             .dismiss_button("Close")
     }
 
-    pub fn new(item: &dyn ListItem, queue: Arc<Queue>, library: Arc<Library>) -> NamedView<Self> {
+    /// The menu of `item`. `container` is the playlist the item's row sits in, if any: the
+    /// menu then offers to save and share that playlist.
+    pub fn new(
+        item: &dyn ListItem,
+        queue: Arc<Queue>,
+        library: Arc<Library>,
+        container: Option<&Playlist>,
+    ) -> NamedView<Self> {
         let mut content: SelectView<ContextMenuAction> = SelectView::new();
         let album = item.album(&queue);
 
@@ -350,6 +377,22 @@ impl ContextMenu {
             content.add_item("Rename", ContextMenuAction::Rename(id));
         }
 
+        // The entries run the `save view` and `share view` commands, so `save view` checks
+        // again when chosen; save is left out while a check refuses.
+        if let Some(playlist) = container {
+            if save_view_check(&library, playlist) == SaveView::Follow {
+                content.add_item(
+                    format!("Save playlist \"{}\"", playlist.name),
+                    ContextMenuAction::RunCommand(Command::SaveView),
+                );
+            }
+            #[cfg(feature = "share_clipboard")]
+            content.add_item(
+                format!("Share playlist \"{}\"", playlist.name),
+                ContextMenuAction::RunCommand(Command::ShareView),
+            );
+        }
+
         // open detail view of artist/album
         {
             let library = library.clone();
@@ -399,6 +442,13 @@ impl ContextMenu {
                     }
                     ContextMenuAction::Rename(id) => {
                         s.add_layer(Self::rename_dialog(library, id.clone()));
+                    }
+                    ContextMenuAction::RunCommand(cmd) => {
+                        // The menu layer is gone (popped above), so the command reaches the
+                        // view under it, and its result or refusal goes to the status line.
+                        if let Some(data) = s.user_data::<UserData>().cloned() {
+                            data.cmd.handle(s, cmd.clone());
+                        }
                     }
                 }
             });

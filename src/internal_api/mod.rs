@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod pathfinder;
 pub mod playlist;
 pub mod playlist_write;
+pub mod radio;
 pub mod search;
 
 #[cfg(test)]
@@ -50,6 +51,8 @@ pub struct Settings {
     pub playlists: bool,
     /// `[internal_api_areas] search`.
     pub search: bool,
+    /// `[internal_api_areas] recommendations`.
+    pub recommendations: bool,
 }
 
 impl Settings {
@@ -62,6 +65,7 @@ impl Settings {
             library: areas.library.unwrap_or(true),
             playlists: areas.playlists.unwrap_or(true),
             search: areas.search.unwrap_or(true),
+            recommendations: areas.recommendations.unwrap_or(true),
         }
     }
 
@@ -73,6 +77,7 @@ impl Settings {
                 Area::Library => self.library,
                 Area::Playlists => self.playlists,
                 Area::Search => self.search,
+                Area::Recommendations => self.recommendations,
             }
     }
 
@@ -99,6 +104,8 @@ pub enum Area {
     Playlists,
     /// Text search.
     Search,
+    /// Radio for the "similar" actions.
+    Recommendations,
 }
 
 impl Area {
@@ -109,6 +116,7 @@ impl Area {
             Self::Library => "library",
             Self::Playlists => "playlists",
             Self::Search => "search",
+            Self::Recommendations => "recommendations",
         }
     }
 }
@@ -145,6 +153,8 @@ pub struct InternalApi {
     playlists_stats: Arc<AreaStats>,
     latched_search: Arc<AtomicBool>,
     search_stats: Arc<AreaStats>,
+    latched_recommendations: Arc<AtomicBool>,
+    recommendations_stats: Arc<AreaStats>,
     hashes: hashes::HashStore,
 }
 
@@ -162,6 +172,8 @@ impl InternalApi {
             playlists_stats: Arc::new(AreaStats::default()),
             latched_search: Arc::new(AtomicBool::new(false)),
             search_stats: Arc::new(AreaStats::default()),
+            latched_recommendations: Arc::new(AtomicBool::new(false)),
+            recommendations_stats: Arc::new(AreaStats::default()),
             hashes: hashes::HashStore::default(),
         }
     }
@@ -200,6 +212,7 @@ impl InternalApi {
             Area::Library => &self.latched_library,
             Area::Playlists => &self.latched_playlists,
             Area::Search => &self.latched_search,
+            Area::Recommendations => &self.latched_recommendations,
         }
     }
 
@@ -214,6 +227,7 @@ impl InternalApi {
             Area::Library => &self.library_stats,
             Area::Playlists => &self.playlists_stats,
             Area::Search => &self.search_stats,
+            Area::Recommendations => &self.recommendations_stats,
         }
     }
 
@@ -457,6 +471,7 @@ mod tests {
             library: true,
             playlists: true,
             search: true,
+            recommendations: true,
         };
         let api = InternalApi::new(on);
         assert!(!api.skip(Area::Metadata));
@@ -544,6 +559,35 @@ mod tests {
     }
 
     #[test]
+    fn recommendations_area_has_its_own_switch_latch_and_counts() {
+        assert_eq!(Area::Recommendations.name(), "recommendations");
+        assert!(settings("internal_api = true").area_enabled(Area::Recommendations));
+        let off = settings("internal_api = true\n[internal_api_areas]\nrecommendations = false\n");
+        assert!(!off.area_enabled(Area::Recommendations));
+        assert!(off.area_enabled(Area::Playlists));
+        assert!(!settings("internal_api = false").area_enabled(Area::Recommendations));
+
+        let api = InternalApi::new(settings("internal_api = true"));
+        assert!(!api.skip(Area::Recommendations));
+        assert!(api.latch(Area::Recommendations));
+        assert!(api.skip(Area::Recommendations));
+        assert!(!api.skip(Area::Playlists));
+        assert!(!api.skip(Area::Metadata));
+        let others = [Area::Metadata, Area::Library, Area::Playlists, Area::Search]
+            .map(|area| api.area_counts(area));
+        api.count_ok(Area::Recommendations);
+        api.count_fallback(Area::Recommendations);
+        api.count_fallback(Area::Recommendations);
+        let c = api.area_counts(Area::Recommendations);
+        assert_eq!((c.internal_ok, c.fallback, c.latched), (1, 2, true));
+        assert_eq!(
+            [Area::Metadata, Area::Library, Area::Playlists, Area::Search]
+                .map(|area| api.area_counts(area)),
+            others
+        );
+    }
+
+    #[test]
     fn no_session_handle_means_no_session() {
         let api = InternalApi::new(Settings {
             enabled: true,
@@ -552,6 +596,7 @@ mod tests {
             library: true,
             playlists: true,
             search: true,
+            recommendations: true,
         });
         assert!(api.session().is_none());
     }

@@ -218,6 +218,11 @@ def order_problem(q):
     return None
 
 
+def radio_left_loading(d):
+    """Whether a dump shows the radio view past its loading state (ready or empty)."""
+    return d.get("view") == "radio" and d.get("state") not in (None, "loading")
+
+
 def exit_code(results):
     if "FAIL" in results:
         return 1
@@ -482,6 +487,23 @@ class Instance:
                     print(f"  still answering after {timeout} s, waiting on Spotify")
                     told = True
             time.sleep(0.5)
+
+    def wait_radio(self, timeout, blocked_on=()):
+        """Poll dumps until the radio view has left `loading` and everything is settled.
+        Bounded by `timeout` alone: past it, a rate limited client in `blocked_on` is BLOCKED
+        and anything else FAIL, naming the view and its state."""
+        deadline = time.monotonic() + timeout
+        while True:
+            d = self.dump()
+            if radio_left_loading(d) and settled(d):
+                return d
+            if time.monotonic() > deadline:
+                blocked_if_throttled(d, blocked_on)
+                raise Fail(
+                    f"radio not ready within {timeout:.0f} s (view {d.get('view')}, "
+                    f"state {d.get('state')})"
+                )
+            time.sleep(0.25)
 
     def load_fully(self, timeout, tab=0):
         d = self.wait_settled(timeout)
@@ -1070,6 +1092,111 @@ def sc_search_area_off(inst, args):
     expect(m["web"] >= 6, "at least 6 Web API calls", m)
 
 
+# Seconds between the two radio actions of the `radio` scenario, so the second call is not
+# sent on the heels of the first (the probes spaced theirs 8 s apart).
+RADIO_PAUSE = 8.0
+
+
+def pause(seconds):
+    time.sleep(seconds)
+
+
+def _select_tab(inst, args, name):
+    """Move right until the search view shows tab `name` (at most once per tab); returns the
+    settled dump. The selected row of a fresh tab is its first."""
+    d = inst.wait_settled(args.settle_timeout)
+    for _ in range(len(d["tabs"])):
+        if d.get("tab") == name:
+            return d
+        inst.send("move right")
+        d = inst.wait_settled(args.settle_timeout)
+    expect(d.get("tab") == name, f"the {name} tab selected", d.get("tab"))
+    return d
+
+
+def _similar(inst, args, blocked_on):
+    """Run `similar selected` from a settled dump and return the dump once the radio view has
+    left loading. Counts are taken from just before the action."""
+    inst.base_dump = inst.wait_settled(args.settle_timeout)
+    inst.send("similar selected")
+    return inst.wait_radio(args.settle_timeout * 2, blocked_on=blocked_on)
+
+
+def _radio_state(d, want, who):
+    """The radio view's state must be `want`; `empty` or `loading` is reported as such."""
+    expect(d["view"] == "radio", f"{who}: the radio view", d["view"])
+    expect(d.get("state") == want, f"{who}: radio state {want!r}", d.get("state"))
+
+
+def sc_radio(inst, args):
+    """Both radio actions in one launch, as two named checks. `radio`: similar on a track from
+    a search opens a radio playlist over the internal API (one recommendations call, playlist
+    reads, no Web call). `radio_playlist`: after RADIO_PAUSE, similar on a search-result
+    playlist lists the station's tracks (one recommendations call, no Web call). Opens views
+    and reads dumps only: no playback, no save, no write to the account."""
+    _search(inst, args, top=True)
+    _select_tab(inst, args, "Tracks")
+    d = _similar(inst, args, ["internal"])
+    blocked_if_throttled(d, ["internal"])
+    _radio_state(d, "playlist", "radio")
+    # A playlist view has no tab bar: the dump carries `tab: null` and one unnamed tab.
+    rows = sum(t["rows"] for t in d["tabs"])
+    expect(rows > 0, "radio: rows present", rows)
+    expect(not d["title"].startswith("Similar to"), "radio: a title that is not 'Similar to'", "a 'Similar to' title")
+    m = area_delta(inst, d, "recommendations")
+    expect(m["internal_ok"] == 1, "radio: one recommendations call", m)
+    expect(m["fallback"] == 0 and m["web"] == 0, "radio: no fallback and no Web API call", m)
+    p = area_delta(inst, d, "playlists")
+    expect(p["internal_ok"] >= 1, "radio: playlist reads on the internal API", p)
+    expect(not d["areas"]["recommendations"]["latched"], "radio: the area not latched", d["areas"]["recommendations"])
+    print("  ok       radio (track)")
+    pause(RADIO_PAUSE)
+    inst.send("back")
+    d = inst.wait_settled(args.settle_timeout)
+    expect(d["view"] == "search", "radio_playlist: back at the search view", d["view"])
+    _select_tab(inst, args, "Playlists")
+    d = _similar(inst, args, ["internal"])
+    blocked_if_throttled(d, ["internal"])
+    _radio_state(d, "tracks", "radio_playlist")
+    expect(d["title"].startswith("Similar to"), "radio_playlist: a 'Similar to' title", "another title")
+    m = area_delta(inst, d, "recommendations")
+    expect(m["internal_ok"] == 1, "radio_playlist: one recommendations call", m)
+    expect(m["fallback"] == 0 and m["web"] == 0, "radio_playlist: no fallback and no Web API call", m)
+    print("  ok       radio_playlist (playlist)")
+
+
+def sc_radio_area_off(inst, args):
+    """With the recommendations area off, similar on a track goes to the Web API. BLOCKED when a
+    Web client is rate limited or the view ends `empty`: the dump cannot tell a refused Web
+    endpoint (Development Mode apps lose it) from an empty answer."""
+    web = ["shared", "personal"]
+    _search(inst, args, top=True)
+    _select_tab(inst, args, "Tracks")
+    d = _similar(inst, args, web)
+    blocked_if_throttled(d, web)
+    if d.get("view") == "radio" and d.get("state") == "empty":
+        raise Blocked("the Web radio ended empty: a refused endpoint or no answer")
+    _radio_state(d, "tracks", "radio_area_off")
+    expect(d["title"].startswith("Similar to"), "a 'Similar to' title", "another title")
+    m = area_delta(inst, d, "recommendations")
+    expect(m["internal_ok"] == 0, "no recommendations call on the internal API", m)
+    expect(m["web"] >= 1, "at least one Web API call", m)
+
+
+# Scenarios that run only when named: each launches one login that asks Spotify for radio, so
+# a bare run (with or without --play) leaves them out.
+EXPLICIT_ONLY = {"radio", "radio_area_off"}
+
+
+def default_names(play):
+    """Scenarios a run with no names starts: not explicit-only, and playback ones only with --play."""
+    return [
+        n
+        for n, (_, _, is_play) in SCENARIOS.items()
+        if n not in EXPLICIT_ONLY and (play or not is_play)
+    ]
+
+
 SCENARIOS = {
     "album": ({}, sc_album, False),
     "artist": ({}, sc_artist, False),
@@ -1092,6 +1219,12 @@ SCENARIOS = {
     "shuffle": ({}, sc_shuffle, True),
     "search": ({}, sc_search, False),
     "search_area_off": ({"internal_api_areas": {"search": False}}, sc_search_area_off, False),
+    "radio": ({}, sc_radio, False),
+    "radio_area_off": (
+        {"internal_api_areas": {"recommendations": False}},
+        sc_radio_area_off,
+        False,
+    ),
 }
 
 
@@ -1176,7 +1309,7 @@ def main(argv=None):
     p.add_argument("--settle-timeout", type=float, default=30.0)
     args = p.parse_args(argv)
 
-    names = args.scenarios or [n for n, (_, _, play) in SCENARIOS.items() if args.play or not play]
+    names = args.scenarios or default_names(args.play)
     unknown = [n for n in names if n not in SCENARIOS]
     if unknown:
         print(f"unknown scenario(s): {', '.join(unknown)}; known: {', '.join(SCENARIOS)}")

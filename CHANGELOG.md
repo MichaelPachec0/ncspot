@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `menu` command opens the context menu of the selected row or the playing track
 - Top tab in search with Spotify's top results and featured playlists
 - Per-kind sections in the search Top tab; `search_top_rows_per_kind` sets how many rows each shows
 - Playlist folders and pinned playlists in the Playlists tab
@@ -18,9 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rename a playlist (`rename`, the context menu)
 - Move tracks in a playlist with `Shift+Up` and `Shift+Down` (`shift`)
 - `sort custom` shows a playlist in its own order again
+- `internal_api_areas.recommendations` switches the radio behind `similar` between Spotify's internal API and the Web API
+- `save view` (`Shift+v`) follows the playlist the open view shows, `share view` (`Alt+v`, with the `share_clipboard` feature) copies its URL; the context menu of a row in a playlist view has `Save playlist` and `Share playlist`
 
 ### Changed
 
+- `Shift+o` opens the context menu of the selected row for any item kind (`menu selected`) and `Alt+o` that of the playing track (`menu current`); `open current` has no default key
+- `similar` opens a radio view at once that shows `Loading...`, then Spotify's radio playlist (tracks, albums, artists) or the tracks of a playlist's station, and says so when there is none
 - The tab bar scrolls and marks hidden tabs with `<-` and `->` when the tab titles do not fit
 - Playlists load over Spotify's internal API, including Spotify-owned playlists
 - Saving and removing tracks, albums, artists and shows goes through Spotify's internal API

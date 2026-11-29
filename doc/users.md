@@ -126,13 +126,18 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | Key                           | Command                                                                                                   |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------|
 | <kbd>O</kbd>                  | Open a detail view or context for the **selected item**.                                                  |
-| <kbd>Shift</kbd>+<kbd>O</kbd> | Open a context menu for the **currently playing track**.                                                  |
+| <kbd>Shift</kbd>+<kbd>O</kbd> | Open the context menu of the **selected item**, whatever its kind (`menu selected`).                      |
+| <kbd>Alt</kbd>+<kbd>O</kbd>   | Open a context menu for the **currently playing track** (`menu current`).                                 |
 | <kbd>A</kbd>                  | Open the **album view** for the selected item.                                                            |
 | <kbd>Shift</kbd>+<kbd>A</kbd> | Open the **artist view** for the selected item.                                                           |
-| <kbd>M</kbd>                  | Open the **recommendations view** for the **selected item**.                                              |
-| <kbd>Shift</kbd>+<kbd>M</kbd> | Open the **recommendations view** for the **currently playing track**.                                    |
+| <kbd>M</kbd>                  | Open the **radio view** (`similar`) for the **selected item**.                                            |
+| <kbd>Shift</kbd>+<kbd>M</kbd> | Open the **radio view** (`similar`) for the **currently playing track**.                                  |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd>  | Open the context menu for a Spotify link in your clipboard (if built with the `share_clipboard` feature). |
+| <kbd>Shift</kbd>+<kbd>V</kbd> | Save (follow) the **playlist** the open view shows.                                                       |
 | <kbd>Backspace</kbd>          | Close the current view.                                                                                   |
+
+<kbd>Shift</kbd>+<kbd>O</kbd> opens the context menu of the selected item for every kind of item, so
+the menu of a playlist, album, artist or show (Pin, Rename, Save, Share, ...) is reachable by key.
 
 When pressing <kbd>O</kbd>:
 
@@ -151,6 +156,14 @@ When pressing <kbd>O</kbd>:
 |-------------------------------|--------------------------------------------------------------------------|
 | <kbd>X</kbd>                  | Copy the URL to the **currently selected item** to the system clipboard. |
 | <kbd>Shift</kbd>+<kbd>X</kbd> | Copy the URL to the **currently playing track** to the system clipboard. |
+| <kbd>Alt</kbd>+<kbd>V</kbd>   | Copy the URL of the **playlist** the open view shows (see below).        |
+
+<kbd>Alt</kbd>+<kbd>V</kbd> reaches `ncspot` as <kbd>Esc</kbd> followed by <kbd>v</kbd>,
+and <kbd>Esc</kbd> is bound to `back`. A terminal, multiplexer or slow link that
+splits the two closes the view instead (for a radio view that means fetching it
+again). If that happens to you, use the `share view` command or the "Share
+playlist" entry of the context menu instead, or bind another key to `share view`
+in `[keybindings]`.
 
 ### Queue
 | Key                          | Command                              |
@@ -252,7 +265,8 @@ Note: \<FOO\> - mandatory arg; [BAR] - optional arg
 | `focus` \<SCREEN\>                                               | Switch to a different view.<br/>\* Valid values for SCREEN: `queue`, `search`, `library`, `cover` (if built with the `cover` feature), `lyrics`                                                                                                                 |
 | `search` \<SEARCH\>                                              | Search for a song/artist/album/etc.                                                                                                                                                                                                                             |
 | `clear`                                                          | Clear the queue.                                                                                                                                                                                                                                                |
-| `share` \<ITEM\>                                                 | Copy a shareable URL of the item to the system clipboard. Requires the `share_clipboard` feature.<br/>\* Valid values for ITEM: `selected`, `current`                                                                                                           |
+| `share` \<ITEM\>                                                 | Copy a shareable URL of the item to the system clipboard. Requires the `share_clipboard` feature.<br/>\* Valid values for ITEM: `selected`, `current`, `view` (the playlist the open view shows)                                                                |
+| `menu` \<ITEM\>                                                  | Open the context menu of the item, whatever its kind (`open` opens a detail view where there is one).<br/>\* Valid values for ITEM: `selected`, `current`. Default keys: <kbd>Shift</kbd>+<kbd>O</kbd>, <kbd>Alt</kbd>+<kbd>O</kbd>.                            |
 | `newplaylist` \<NAME\>                                           | Create a new playlist.                                                                                                                                                                                                                                          |
 | `rename` \<NAME\>                                                | Rename the selected playlist (Playlists tab or open playlist). Only your own playlists. Also in the context menu. |
 | `shift` `up`\|`down` [N]                                          | Move the selected track N rows (default 1; a negative N flips the direction), clamped to the first or last row. Works in the queue and in an open playlist that is yours or collaborative and in custom order (`sort custom`). Default keys: <kbd>Shift</kbd>+<kbd>Up</kbd>, <kbd>Shift</kbd>+<kbd>Down</kbd>. |
@@ -266,7 +280,7 @@ Note: \<FOO\> - mandatory arg; [BAR] - optional arg
 | `pin`                                                            | Pin the selected playlist (Playlists tab or open playlist) to the top of the Playlists tab. At most 4 items can be pinned. Needs the internal API. |
 | `unpin`                                                          | Unpin the selected playlist. Needs the internal API. |
 | `add [current]`                                                  | Add selected track to playlist, if `current` is passed the currently playing track will be added                                                                                                                                                                |
-| `save [current]`                                                 | Save selected item, if `current` is passed the currently playing item will be saved                                                                                                                                                                             |
+| `save [queue\|current\|view]`                                    | Save selected item. `queue` opens the dialog that saves the queue as a playlist (queue view), `current` saves the currently playing item, `view` follows the playlist the open view shows (see below)                                                           |
 
 Playlist edits (adding, removing, moving and renaming tracks, overwriting and
 the like) show at once and are saved to Spotify in the background, so the UI
@@ -281,6 +295,18 @@ is sent to Spotify in the background. If Spotify is rate limiting ncspot it
 retries for up to a minute. If the write still fails, ncspot undoes the change
 and shows a note. On a first run with no cache, saves wait for the first update
 to finish.
+
+`save view` and `share view` act on the playlist that the open view shows: a
+playlist view, or a radio view that shows a playlist. In any other view they
+answer `The command "save view" is unsupported in this view` (or `"share view"`).
+`share view` copies the playlist's URL, like sharing a playlist row. `save view`
+follows the playlist and shows no message when it works. It refuses, checking in
+this order, with `Library is still syncing, try again`, `This is your own
+playlist`, `A change to this playlist is still pending` or `Already in your
+library`. On a row inside a playlist view the context menu also has
+`Save playlist "<name>"` (only when `save view` would be accepted as the menu
+opens) and `Share playlist "<name>"` (if built with the `share_clipboard`
+feature).
 
 If the background writer crashes, ncspot restarts it and shows a note, up to 3
 times in a row. If it crashes again, it stops: pending edits are undone and new
@@ -378,6 +404,7 @@ Possible configuration values are:
 | `internal_api_areas.metadata`   | Tracks, albums, artists, shows, episodes and your profile      | `true`, `false`                                                                       | `true`              |
 | `internal_api_areas.playlists`  | Your playlist list and playlist contents                       | `true`, `false`                                                                       | `true`              |
 | `internal_api_areas.search`     | Text search                                                    | `true`, `false`                                                                       | `true`              |
+| `internal_api_areas.recommendations` | Radio for the "similar" actions (needs `playlists` and `metadata`) | `true`, `false`                                                                  | `true`              |
 
 1. If built with the `cover` feature.
 2. By default the statusbar will show a play icon when a track is playing and
@@ -481,23 +508,38 @@ put your app's client secret in the configuration.
 
 New apps run in Spotify's Development Mode, which can't use some endpoints.
 ncspot keeps using the shared client ID for those, so these features keep
-working: search, recommendations, an artist's top tracks and related
-artists, browse categories, and Spotify-owned playlists such as Discover
-Weekly. Development Mode apps are also limited to 5 users, and the app owner
+working: the Web API fallback of search and of `similar` (recommendations),
+an artist's top tracks and related artists, browse categories, and
+Spotify-owned playlists such as Discover Weekly. Development Mode apps are also limited to 5 users, and the app owner
 needs Premium.
 
 ### Internal API
 
 ncspot can load metadata (tracks, albums, artists, shows, episodes and your
-profile) through Spotify's internal API, the one the official desktop client
-uses, over the same connection it uses for playback. These requests do not
+profile) and radio for the "similar" actions through Spotify's internal API,
+the one the official desktop client uses, over the same connection it uses
+for playback. These requests do not
 count against the Web API client ID's rate limit.
 
 - `internal_api = false` turns it off: every request uses the Web API as
   before.
 - `[internal_api_areas]` turns single areas off, for example
-  `metadata = false`. The areas are `metadata`, `library`, `playlists` and
-  `search`.
+  `metadata = false`. The areas are `metadata`, `library`, `playlists`,
+  `search` and `recommendations`.
+- `recommendations` is the radio behind `similar`: for a track, an album or an
+  artist it opens Spotify's own radio playlist, and for a playlist the tracks
+  of its station. The view shows `Loading...` first and ends in
+  `No radio for this item` or `Radio is not available right now` when there is
+  nothing to show. It needs `playlists` (for tracks, albums and artists) and
+  `metadata` (for playlists) to be on. `similar` uses the Web API instead when
+  `recommendations` or the area it needs is off or was switched to the Web API
+  after an internal API change (see below), and when the internal API gives no
+  usable radio: it has no radio playlist or station tracks for the item, it
+  refuses the call or does not know the item, ncspot is not connected, or the
+  answer cannot be used (none of its tracks available, or a radio playlist of
+  more than 200 items). A rate limit or
+  a network failure on the radio calls does not fall back: the view shows
+  `Radio is not available right now`.
 - Changes to `internal_api` or `[internal_api_areas]` take effect after a
   restart; `:reload` does not apply them.
 - If Spotify changes the internal API, ncspot shows "Spotify internal API

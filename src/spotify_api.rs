@@ -33,6 +33,7 @@ use crate::internal_api::hashes::HashStore;
 use crate::internal_api::metadata::Missing;
 use crate::internal_api::playlist::{self, Head, PlaylistItem, RootHead, Rootlist};
 use crate::internal_api::playlist_write::{self, Created};
+use crate::internal_api::radio;
 use crate::internal_api::search::Kind;
 use crate::internal_api::{Area, InternalApi, Settings, bridge, fallback, metadata, run_attempts};
 use crate::model::album::Album;
@@ -43,8 +44,9 @@ use crate::model::playable::Playable;
 use crate::model::playlist::Playlist;
 use crate::model::track::Track;
 use crate::playlist_items;
+use crate::radio::RadioCalls;
 use crate::rate_limit::{
-    Attempt, ClientLabel, Stamp, ThrottleState, is_ui_thread, parse_retry_after, random_jitter,
+    Attempt, ClientLabel, Stamp, ThrottleState, may_wait, parse_retry_after, random_jitter,
     run_rate_limited,
 };
 use crate::search_api::{self, FirstPage, NextPage, TopDraft};
@@ -423,6 +425,34 @@ impl WebApi {
         self.run_internal_with(area, false, 0, true, internal)
     }
 
+    /// Like [Self::run_internal_once] but a success is not counted as `internal_ok`: for
+    /// callers that count once they know the answer was usable (see [Self::count_internal_ok]).
+    pub(crate) fn run_internal_once_uncounted<T, F, Fut>(
+        &self,
+        area: Area,
+        internal: F,
+    ) -> Result<T, InternalError>
+    where
+        F: Fn(Session) -> Fut,
+        Fut: Future<Output = Result<T, InternalError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.run_internal_with(area, false, 0, false, internal)
+    }
+
+    /// A seed or station call on `uri`: sent once and not counted by itself (see
+    /// [WebApi::run_internal_once_uncounted]).
+    fn radio_call<T, F, Fut>(&self, uri: &str, call: F) -> Result<T, InternalError>
+    where
+        F: Fn(Session, String) -> Fut,
+        Fut: Future<Output = Result<T, InternalError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.run_internal_once_uncounted(Area::Recommendations, |session| {
+            call(session, uri.to_string())
+        })
+    }
+
     /// Like [Self::run_internal] for calls only the search Top tab needs: no waiting for a
     /// rate-limit window (an open window or a rate-limit answer fails at once with
     /// `RateLimited`), and one more send after [STRAY_RETRY_PAUSE] on a transient failure.
@@ -469,8 +499,7 @@ impl WebApi {
         let session = self.internal.session().ok_or(InternalError::NoSession)?;
         // Inside the runtime (MPRIS handlers, spawn_blocking) a sleeping retry would hold
         // a runtime thread, so treat it like the UI thread: no retries, no throttle waits.
-        let no_waits =
-            !may_retry || is_ui_thread() || tokio::runtime::Handle::try_current().is_ok();
+        let no_waits = !may_retry || !may_wait() || tokio::runtime::Handle::try_current().is_ok();
         // Held across retries so backoff sleeps and throttle waits count as loading.
         let _call = ACTIVITY.begin();
         let result = run_attempts(
@@ -600,10 +629,28 @@ impl WebApi {
 
     /// The items of one playlist, by base62 id, with the head they were read at.
     pub fn playlist_contents(&self, id: &str) -> Result<(Head, Vec<PlaylistItem>), InternalError> {
+        self.playlist_contents_with(id, false, playlist::contents)
+    }
+
+    /// [Self::playlist_contents] through `call`; with `once` the read is sent once (see
+    /// [Self::run_internal_once]) instead of through [Self::run_internal].
+    fn playlist_contents_with<F, Fut>(
+        &self,
+        id: &str,
+        once: bool,
+        call: F,
+    ) -> Result<(Head, Vec<PlaylistItem>), InternalError>
+    where
+        F: Fn(Session, String) -> Fut,
+        Fut: Future<Output = Result<(Head, Vec<PlaylistItem>), InternalError>> + Send + 'static,
+    {
         let id = id.to_string();
-        self.run_internal(Area::Playlists, |session| {
-            playlist::contents(session, id.clone())
-        })
+        let read = |session| call(session, id.clone());
+        if once {
+            self.run_internal_once(Area::Playlists, read)
+        } else {
+            self.run_internal(Area::Playlists, read)
+        }
     }
 
     /// The items of one playlist as `Playable`s, in playlist order: metadata for URIs not in
@@ -625,21 +672,50 @@ impl WebApi {
         id: &str,
         known: &HashMap<String, Playable>,
     ) -> Result<(Head, Vec<Playable>), InternalError> {
-        let (head, items) = self.playlist_contents(id)?;
-        let wanted = playlist_items::unknown_uris(&items, known);
+        self.playables_with(id, known, false, None)
+    }
+
+    /// [Self::playlist_playables_at]; with `once` every internal call (the contents read and
+    /// each track and episode batch) is sent once (see [Self::run_internal_once]).
+    fn playables_with(
+        &self,
+        id: &str,
+        known: &HashMap<String, Playable>,
+        once: bool,
+        max_items: Option<usize>,
+    ) -> Result<(Head, Vec<Playable>), InternalError> {
+        let (head, items) = if once {
+            self.playlist_contents_with(id, true, playlist::contents)?
+        } else {
+            // The existing path, unchanged (and it keeps playlist_contents in use).
+            self.playlist_contents(id)?
+        };
+        let wanted = uris_to_fetch(&items, known, max_items);
         let (episodes, tracks): (Vec<String>, Vec<String>) = wanted
             .into_iter()
             .partition(|uri| uri.starts_with("spotify:episode:"));
         let mut fetched = HashMap::new();
-        for track in self.tracks_in(Area::Playlists, &tracks)? {
+        for track in self.tracks_with(Area::Playlists, &tracks, once)? {
             fetched.insert(track.uri.clone(), Playable::Track(track));
         }
-        for episode in self.episodes_in(Area::Playlists, &episodes)? {
+        for episode in self.episodes_with(Area::Playlists, &episodes, once)? {
             fetched.insert(episode.uri.clone(), Playable::Episode(episode));
         }
         let playables =
             playlist_items::assemble(&items, |uri| fetched.get(uri).or_else(|| known.get(uri)));
         Ok((head, playables))
+    }
+
+    /// Like [Self::playlist_playables_at] with nothing known, every internal call (the
+    /// contents read and each track and episode batch) sent once (see
+    /// [Self::run_internal_once]). A playlist of more than `max_items` items gets no track or
+    /// episode batch: its items come back without metadata, so only the contents read is sent.
+    pub(crate) fn playlist_playables_once(
+        &self,
+        id: &str,
+        max_items: usize,
+    ) -> Result<(Head, Vec<Playable>), InternalError> {
+        self.playables_with(id, &HashMap::new(), true, Some(max_items))
     }
 
     pub fn collection_delta(&self, set: &'static str, token: &str) -> Result<Delta, InternalError> {
@@ -699,6 +775,7 @@ impl WebApi {
         &self,
         area: Area,
         uris: &[String],
+        once: bool,
         fetch: impl Fn(Session, Vec<SpotifyUri>) -> Fut,
     ) -> Result<Vec<T>, InternalError>
     where
@@ -711,8 +788,13 @@ impl WebApi {
         }
         let uris = parse_uris(uris);
         in_batches(&uris, metadata::BATCH_SIZE, |batch| {
-            self.run_internal(area, |session| fetch(session, batch.clone()))
-                .map(|items| items.iter().map(T::from).collect())
+            let call = |session| fetch(session, batch.clone());
+            let items = if once {
+                self.run_internal_once(area, call)
+            } else {
+                self.run_internal(area, call)
+            };
+            items.map(|items| items.iter().map(T::from).collect())
         })
     }
 
@@ -721,24 +803,42 @@ impl WebApi {
     }
 
     fn tracks_in(&self, area: Area, uris: &[String]) -> Result<Vec<Track>, InternalError> {
-        self.library_items(area, uris, metadata::tracks_by_uri)
+        self.tracks_with(area, uris, false)
+    }
+
+    /// Like [Self::tracks_in] with each batch sent once (see [Self::run_internal_once]).
+    pub(crate) fn tracks_once(
+        &self,
+        area: Area,
+        uris: &[String],
+    ) -> Result<Vec<Track>, InternalError> {
+        self.tracks_with(area, uris, true)
+    }
+
+    fn tracks_with(
+        &self,
+        area: Area,
+        uris: &[String],
+        once: bool,
+    ) -> Result<Vec<Track>, InternalError> {
+        self.library_items(area, uris, once, metadata::tracks_by_uri)
     }
 
     pub fn library_albums(&self, uris: &[String]) -> Result<Vec<Album>, InternalError> {
-        self.library_items(Area::Library, uris, |session, uris| {
+        self.library_items(Area::Library, uris, false, |session, uris| {
             metadata::albums_by_uri(session, uris, Missing::Skip)
         })
     }
 
     pub fn library_artists(&self, uris: &[String]) -> Result<Vec<Artist>, InternalError> {
-        self.library_items(Area::Library, uris, metadata::artists_by_uri)
+        self.library_items(Area::Library, uris, false, metadata::artists_by_uri)
     }
 
     pub fn library_shows(
         &self,
         uris: &[String],
     ) -> Result<Vec<crate::model::show::Show>, InternalError> {
-        self.library_items(Area::Library, uris, metadata::shows_by_uri)
+        self.library_items(Area::Library, uris, false, metadata::shows_by_uri)
     }
 
     pub fn library_episodes(&self, uris: &[String]) -> Result<Vec<Episode>, InternalError> {
@@ -746,7 +846,16 @@ impl WebApi {
     }
 
     fn episodes_in(&self, area: Area, uris: &[String]) -> Result<Vec<Episode>, InternalError> {
-        self.library_items(area, uris, |session, uris| {
+        self.episodes_with(area, uris, false)
+    }
+
+    fn episodes_with(
+        &self,
+        area: Area,
+        uris: &[String],
+        once: bool,
+    ) -> Result<Vec<Episode>, InternalError> {
+        self.library_items(area, uris, once, |session, uris| {
             metadata::episodes_by_uri(session, uris, Missing::Skip)
         })
     }
@@ -1010,7 +1119,7 @@ impl WebApi {
             let result = run_rate_limited(
                 client.label,
                 &client.throttle,
-                is_ui_thread(),
+                !may_wait(),
                 random_jitter,
                 || Self::attempt(client, api_call),
                 |window| self.on_rate_limited(client.label, &client.throttle, window),
@@ -1844,6 +1953,56 @@ impl WebApi {
     }
 }
 
+/// The uris of `items` to fetch metadata for: those not in `known`, or none at all when there
+/// are more than `max_items` items.
+fn uris_to_fetch(
+    items: &[PlaylistItem],
+    known: &HashMap<String, Playable>,
+    max_items: Option<usize>,
+) -> Vec<String> {
+    if max_items.is_some_and(|max| items.len() > max) {
+        return Vec::new();
+    }
+    playlist_items::unknown_uris(items, known)
+}
+
+/// The radio calls, each sent once. The seed and station calls are not counted by
+/// themselves; the decision counts `recommendations` once it knows the answer was usable.
+impl RadioCalls for WebApi {
+    fn usable(&self, area: Area) -> bool {
+        self.internal_usable(area)
+    }
+
+    fn seed(&self, seed_uri: &str) -> Result<Option<String>, InternalError> {
+        self.radio_call(seed_uri, radio::radio_playlist)
+    }
+
+    fn station(&self, playlist_uri: &str) -> Result<Vec<String>, InternalError> {
+        self.radio_call(playlist_uri, radio::station)
+    }
+
+    fn read(&self, playlist_id: &str) -> Result<(Head, Vec<Playable>), InternalError> {
+        self.playlist_playables_once(playlist_id, crate::radio::RADIO_PLAYLIST_MAX)
+    }
+
+    fn lookup(&self, uris: &[String]) -> Result<Vec<Track>, InternalError> {
+        self.tracks_once(Area::Metadata, uris)
+    }
+
+    fn latch(&self, area: Area, err: &InternalError) {
+        self.latch_area(area, err);
+    }
+
+    fn count_ok(&self) {
+        self.count_internal_ok(Area::Recommendations);
+    }
+
+    fn count_fallback(&self) {
+        // The inherent two-argument method of the same name, for the recommendations area.
+        Self::count_fallback(self, Area::Recommendations);
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -2309,6 +2468,167 @@ mod test {
             },
             "the skipped second call is not a fallback"
         );
+    }
+
+    /// A `WebApi` holding an unconnected session: enough for the runner, as long as the internal
+    /// closure never uses it.
+    fn api_with_unconnected_session() -> WebApi {
+        let rt = ASYNC_RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        });
+        let session = {
+            let _guard = rt.enter();
+            Session::new(librespot_core::SessionConfig::default(), None)
+        };
+        let mut api = WebApi::new(&crate::config::Config::new_for_test());
+        api.set_session(Arc::new(RwLock::new(Some(session))));
+        api
+    }
+
+    #[test]
+    fn a_send_once_call_is_not_sent_again_after_a_transient_error() {
+        use std::sync::atomic::AtomicUsize;
+        let api = api_with_unconnected_session();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let result: Result<u8, _> =
+            api.run_internal_once_uncounted(Area::Recommendations, move |_session| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Err(InternalError::Transient("timeout".into())) }
+            });
+        assert_eq!(result, Err(InternalError::Transient("timeout".into())));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_send_once_call_returns_a_rate_limit_at_once() {
+        use std::sync::atomic::AtomicUsize;
+        let api = api_with_unconnected_session();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let result: Result<u8, _> =
+            api.run_internal_once_uncounted(Area::Recommendations, move |_session| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Err(InternalError::RateLimited) }
+            });
+        assert_eq!(result, Err(InternalError::RateLimited));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_uncounted_form_counts_nothing() {
+        let api = api_with_unconnected_session();
+        let result: Result<u8, _> = api
+            .run_internal_once_uncounted(Area::Recommendations, |_session| async {
+                Ok::<u8, InternalError>(1)
+            });
+        assert_eq!(result, Ok(1));
+        assert_eq!(
+            api.area_counts(Area::Recommendations),
+            AreaCounts::default()
+        );
+    }
+
+    #[test]
+    fn a_send_once_batch_is_sent_once() {
+        use std::sync::atomic::AtomicUsize;
+        let api = api_with_unconnected_session();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let uris = vec!["spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_string()];
+        let result = api.library_items::<rspotify::model::FullTrack, Track, _>(
+            Area::Playlists,
+            &uris,
+            true,
+            move |_session, _uris| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Err(InternalError::Transient("timeout".into())) }
+            },
+        );
+        assert_eq!(
+            result.map(|tracks| tracks.len()),
+            Err(InternalError::Transient("timeout".into()))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn items(n: usize) -> Vec<PlaylistItem> {
+        (0..n)
+            .map(|i| PlaylistItem {
+                uri: format!("spotify:track:{i:022}"),
+                added_at: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_playlist_over_the_item_cap_fetches_no_metadata() {
+        let known = HashMap::new();
+        assert!(uris_to_fetch(&items(201), &known, Some(200)).is_empty());
+        assert_eq!(uris_to_fetch(&items(200), &known, Some(200)).len(), 200);
+        assert_eq!(uris_to_fetch(&items(201), &known, None).len(), 201);
+    }
+
+    /// The seed and station calls of `impl RadioCalls for WebApi` go through `radio_call`: a
+    /// transient error is not sent again, a rate limit is not waited for, and a success counts
+    /// nothing. The read and the lookup use `playlist_playables_once` and `tracks_once`; the
+    /// tests around this one pin those once forms, but that the read and the lookup call them
+    /// is checked by reading, not by a test.
+    #[test]
+    fn a_radio_call_is_sent_once_and_uncounted() {
+        use std::sync::atomic::AtomicUsize;
+        let api = api_with_unconnected_session();
+        for answer in [
+            InternalError::Transient("timeout".into()),
+            InternalError::RateLimited,
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counted = calls.clone();
+            let sent = answer.clone();
+            let result: Result<u8, _> = api.radio_call(
+                "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+                move |_session, uri| {
+                    assert_eq!(uri, "spotify:track:4uLU6hMCjMI75M1A2tKUQC");
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let sent = sent.clone();
+                    async move { Err(sent) }
+                },
+            );
+            assert_eq!(result, Err(answer.clone()));
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{answer:?}");
+        }
+        // A fresh client: the rate limit above opened a window on this one.
+        let api = api_with_unconnected_session();
+        let result: Result<u8, _> = api
+            .radio_call("spotify:track:4uLU6hMCjMI75M1A2tKUQC", |_s, _u| async {
+                Ok::<u8, InternalError>(1)
+            });
+        assert_eq!(result, Ok(1));
+        assert_eq!(
+            api.area_counts(Area::Recommendations),
+            AreaCounts::default()
+        );
+    }
+
+    #[test]
+    fn a_send_once_contents_read_is_sent_once() {
+        use std::sync::atomic::AtomicUsize;
+        let api = api_with_unconnected_session();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let result =
+            api.playlist_contents_with("37i9dQZF1DXcBWIGoYBM5M", true, move |_session, _id| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Err(InternalError::Transient("timeout".into())) }
+            });
+        assert_eq!(
+            result.map(|(_, items)| items.len()),
+            Err(InternalError::Transient("timeout".into()))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

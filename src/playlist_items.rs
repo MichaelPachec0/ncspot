@@ -49,6 +49,24 @@ pub fn placeholder(uri: &str) -> Playable {
     })
 }
 
+/// Whether `p` is what [placeholder] builds: its fixed title, no artists, no duration, album or
+/// url, not local and not playable. A local file and a real track that is merely unplayable are
+/// not placeholders.
+pub fn is_placeholder(p: &Playable) -> bool {
+    match p {
+        Playable::Track(track) => {
+            track.title == UNAVAILABLE
+                && track.artists.is_empty()
+                && track.duration == 0
+                && track.album.is_none()
+                && track.url.is_empty()
+                && !track.is_local
+                && track.is_playable == Some(false)
+        }
+        Playable::Episode(_) => false,
+    }
+}
+
 /// A local file from `spotify:local:<artist>:<album>:<title>:<seconds>`; `None` when the URI
 /// does not have that shape.
 pub fn local_track(uri: &str) -> Option<Track> {
@@ -185,6 +203,29 @@ mod tests {
         assert_eq!(t.album, None);
         assert_eq!(t.title, "T\u{e9}st");
         assert_eq!(t.id, None);
+    }
+
+    #[test]
+    fn a_placeholder_is_recognised_and_a_real_track_is_not() {
+        assert!(is_placeholder(&placeholder(
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+        )));
+        assert!(is_placeholder(&placeholder("garbage")));
+        let real = track_playable("spotify:track:4uLU6hMCjMI75M1A2tKUQC");
+        assert!(!is_placeholder(&real));
+        let Playable::Track(mut unplayable) = real else {
+            unreachable!()
+        };
+        unplayable.is_playable = Some(false);
+        assert!(!is_placeholder(&Playable::Track(unplayable)));
+        let local = local_track("spotify:local:Art:Alb:Song:200").unwrap();
+        assert!(!is_placeholder(&Playable::Track(local)));
+        let Playable::Track(mut lookalike) = placeholder("spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        else {
+            unreachable!()
+        };
+        lookalike.duration = 180_000;
+        assert!(!is_placeholder(&Playable::Track(lookalike)));
     }
 
     #[test]

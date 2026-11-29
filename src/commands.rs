@@ -29,6 +29,55 @@ use ncspot::CONFIGURATION_FILE_NAME;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// The commands that only a view handles: the default handler refuses them as unsupported in
+/// this view. The one list of them, matched by the default handler and by `unsupported_here`.
+macro_rules! unsupported_commands {
+    () => {
+        Command::Queue
+            | Command::PlayNext
+            | Command::Play
+            | Command::Save
+            | Command::SaveQueue
+            | Command::SaveView
+            | Command::Add
+            | Command::Delete
+            | Command::Focus(_)
+            | Command::Back
+            | Command::Open(_)
+            | Command::Menu(_)
+            | Command::Goto(_)
+            | Command::Move(_, _)
+            | Command::Shift(_, _)
+            | Command::Jump(_)
+            | Command::Insert(_)
+            | Command::ShowRecommendations(_)
+            | Command::Sort(_, _)
+            | Command::LyricsScrollUp
+            | Command::LyricsScrollDown
+            | Command::LyricsOffset(_)
+            | Command::LyricsProviderCycle
+            | Command::LyricsRefetch
+            | Command::LyricsCopyLine
+            | Command::LyricsCopyAll
+            | Command::LyricsSeek
+            | Command::JukeboxViewCycle
+            | Command::JukeboxBounce
+            | Command::JukeboxSeekToBeat
+            | Command::JukeboxSettings
+            | Command::JukeboxGraphics
+            | Command::JukeboxSongSettings
+    };
+}
+
+/// Like [unsupported_commands], for the commands of the `share_clipboard` feature (match
+/// arms using it carry that feature's `cfg`).
+#[cfg(feature = "share_clipboard")]
+macro_rules! unsupported_share_commands {
+    () => {
+        Command::Share(_) | Command::ShareView
+    };
+}
+
 /// Upper bound for a count prefix, bounding the repeat loop.
 const MAX_COUNT: usize = 9999;
 
@@ -121,20 +170,38 @@ impl CommandManager {
             HashMap::new()
         };
         let custom_bindings: Option<HashMap<String, String>> = config.keybindings.clone();
+        Self::merge_custom_bindings(&mut kb, custom_bindings.unwrap_or_default());
+        kb
+    }
 
-        for (key, commands) in custom_bindings.unwrap_or_default() {
+    /// Put the custom bindings over the defaults in `kb`. A custom key replaces every default
+    /// that parses to the same key event, whatever its text: a custom `V` replaces the
+    /// default `Shift+v`, so the key does not run both. A custom binding whose commands do
+    /// not parse is left out and replaces nothing.
+    fn merge_custom_bindings(
+        kb: &mut HashMap<String, Vec<Command>>,
+        custom: HashMap<String, String>,
+    ) {
+        let mut parsed = Vec::new();
+        for (key, commands) in custom {
             match parse(&commands) {
                 Ok(cmds) => {
                     info!("Custom keybinding: {key} -> {cmds:?}");
-                    kb.insert(key, cmds);
+                    parsed.push((key, cmds));
                 }
                 Err(err) => {
                     error!("Invalid command(s) for key {key}-\"{commands}\": {err}");
                 }
             }
         }
-
-        kb
+        let custom_events: Vec<Event> = parsed
+            .iter()
+            .filter_map(|(key, _)| Self::parse_keybinding(key))
+            .collect();
+        kb.retain(|key, _| {
+            Self::parse_keybinding(key).is_none_or(|event| !custom_events.contains(&event))
+        });
+        kb.extend(parsed);
     }
 
     pub fn register_aliases<S: Into<String>>(&mut self, name: S, aliases: Vec<S>) {
@@ -374,45 +441,9 @@ impl CommandManager {
                 Err("sort custom works in a playlist".to_string())
             }
 
-            Command::Queue
-            | Command::PlayNext
-            | Command::Play
-            | Command::Save
-            | Command::SaveQueue
-            | Command::Add
-            | Command::Delete
-            | Command::Focus(_)
-            | Command::Back
-            | Command::Open(_)
-            | Command::Goto(_)
-            | Command::Move(_, _)
-            | Command::Shift(_, _)
-            | Command::Jump(_)
-            | Command::Insert(_)
-            | Command::ShowRecommendations(_)
-            | Command::Sort(_, _)
-            | Command::LyricsScrollUp
-            | Command::LyricsScrollDown
-            | Command::LyricsOffset(_)
-            | Command::LyricsProviderCycle
-            | Command::LyricsRefetch
-            | Command::LyricsCopyLine
-            | Command::LyricsCopyAll
-            | Command::LyricsSeek
-            | Command::JukeboxViewCycle
-            | Command::JukeboxBounce
-            | Command::JukeboxSeekToBeat
-            | Command::JukeboxSettings
-            | Command::JukeboxGraphics
-            | Command::JukeboxSongSettings => Err(format!(
-                "The command \"{}\" is unsupported in this view",
-                cmd.basename()
-            )),
+            unsupported_commands!() => Err(unsupported_text(cmd)),
             #[cfg(feature = "share_clipboard")]
-            Command::Share(_) => Err(format!(
-                "The command \"{}\" is unsupported in this view",
-                cmd.basename()
-            )),
+            unsupported_share_commands!() => Err(unsupported_text(cmd)),
             #[cfg(feature = "harness")]
             Command::Harness(crate::command::HarnessCommand::Dump(path)) => {
                 // Read before this command's own result replaces the last error.
@@ -729,6 +760,7 @@ impl CommandManager {
         kb.insert("Shift+n".into(), vec![Command::Jump(JumpMode::Previous)]);
         kb.insert("s".into(), vec![Command::Save]);
         kb.insert("Ctrl+s".into(), vec![Command::SaveQueue]);
+        kb.insert("Shift+v".into(), vec![Command::SaveView]);
         kb.insert("d".into(), vec![Command::Delete]);
         kb.insert(
             "f".into(),
@@ -758,6 +790,7 @@ impl CommandManager {
         {
             kb.insert("x".into(), vec![Command::Share(TargetMode::Selected)]);
             kb.insert("Shift+x".into(), vec![Command::Share(TargetMode::Current)]);
+            kb.insert("Alt+v".into(), vec![Command::ShareView]);
         }
 
         kb.insert("F1".into(), vec![Command::Focus("queue".into())]);
@@ -772,7 +805,8 @@ impl CommandManager {
         kb.insert("Backspace".into(), vec![Command::Back]);
 
         kb.insert("o".into(), vec![Command::Open(TargetMode::Selected)]);
-        kb.insert("Shift+o".into(), vec![Command::Open(TargetMode::Current)]);
+        kb.insert("Shift+o".into(), vec![Command::Menu(TargetMode::Selected)]);
+        kb.insert("Alt+o".into(), vec![Command::Menu(TargetMode::Current)]);
         kb.insert("a".into(), vec![Command::Goto(GotoMode::Album)]);
         kb.insert("Shift+a".into(), vec![Command::Goto(GotoMode::Artist)]);
 
@@ -944,10 +978,242 @@ impl CommandManager {
     }
 }
 
+/// The error text for a command no view handles, or `None` for a command that
+/// is handled elsewhere. For the tests: it matches on the same lists as the default handler,
+/// so they pin those lists.
+#[cfg(test)]
+pub(crate) fn unsupported_here(cmd: &Command) -> Option<String> {
+    match cmd {
+        unsupported_commands!() => Some(unsupported_text(cmd)),
+        #[cfg(feature = "share_clipboard")]
+        unsupported_share_commands!() => Some(unsupported_text(cmd)),
+        _ => None,
+    }
+}
+
+/// The error the default handler gives a command no view handled.
+fn unsupported_text(cmd: &Command) -> String {
+    format!(
+        "The command \"{}\" is unsupported in this view",
+        cmd.basename()
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommandManager, MAX_COUNT, accumulate_count};
+    use super::{CommandManager, MAX_COUNT, accumulate_count, unsupported_here};
     use crate::command::Command;
+
+    #[test]
+    fn shift_v_and_alt_v_are_bound_by_default() {
+        let kb = CommandManager::default_keybindings();
+        assert!(matches!(
+            kb.get("Shift+v").map(Vec::as_slice),
+            Some([Command::SaveView])
+        ));
+        assert_eq!(
+            CommandManager::parse_keybinding("Shift+v"),
+            Some(cursive::event::Event::Char('V'))
+        );
+        #[cfg(feature = "share_clipboard")]
+        {
+            assert!(matches!(
+                kb.get("Alt+v").map(Vec::as_slice),
+                Some([Command::ShareView])
+            ));
+            assert_eq!(
+                CommandManager::parse_keybinding("Alt+v"),
+                Some(cursive::event::Event::AltChar('v'))
+            );
+        }
+    }
+
+    #[test]
+    fn menu_keys_and_open_keys_are_bound_by_default() {
+        use crate::command::TargetMode;
+        let kb = CommandManager::default_keybindings();
+        assert!(matches!(
+            kb.get("Shift+o").map(Vec::as_slice),
+            Some([Command::Menu(TargetMode::Selected)])
+        ));
+        assert!(matches!(
+            kb.get("Alt+o").map(Vec::as_slice),
+            Some([Command::Menu(TargetMode::Current)])
+        ));
+        assert!(matches!(
+            kb.get("o").map(Vec::as_slice),
+            Some([Command::Open(TargetMode::Selected)])
+        ));
+        assert!(
+            !kb.values()
+                .flatten()
+                .any(|c| matches!(c, Command::Open(TargetMode::Current))),
+            "no default key maps to open current"
+        );
+        assert_eq!(
+            CommandManager::parse_keybinding("Alt+o"),
+            Some(cursive::event::Event::AltChar('o'))
+        );
+    }
+
+    fn merged(custom: &[(&str, &str)]) -> std::collections::HashMap<String, Vec<Command>> {
+        let mut kb = CommandManager::default_keybindings();
+        let custom = custom
+            .iter()
+            .map(|(key, cmd)| (key.to_string(), cmd.to_string()))
+            .collect();
+        CommandManager::merge_custom_bindings(&mut kb, custom);
+        kb
+    }
+
+    #[test]
+    fn a_custom_capital_letter_replaces_the_default_shift_letter() {
+        let kb = merged(&[("V", "noop")]);
+        assert!(!kb.contains_key("Shift+v"), "the default Shift+v is gone");
+        assert!(matches!(
+            kb.get("V").map(Vec::as_slice),
+            Some([Command::Noop])
+        ));
+    }
+
+    #[test]
+    fn every_default_shift_letter_gives_way_to_its_capital() {
+        let defaults = CommandManager::default_keybindings();
+        let shifted: Vec<String> = defaults
+            .keys()
+            .filter(|key| {
+                key.strip_prefix("Shift+")
+                    .is_some_and(|rest| rest.len() == 1 && rest.chars().all(char::is_alphabetic))
+            })
+            .cloned()
+            .collect();
+        assert!(shifted.len() > 5, "{shifted:?}");
+        for key in shifted {
+            let capital = key["Shift+".len()..].to_uppercase();
+            let kb = merged(&[(capital.as_str(), "noop")]);
+            assert!(
+                !kb.contains_key(&key),
+                "{key} stays next to a custom {capital}"
+            );
+            assert_eq!(kb.len(), defaults.len(), "{key}: only the default left");
+        }
+    }
+
+    #[test]
+    fn a_custom_shift_letter_still_replaces_its_default() {
+        let kb = merged(&[("Shift+v", "noop")]);
+        assert!(matches!(
+            kb.get("Shift+v").map(Vec::as_slice),
+            Some([Command::Noop])
+        ));
+        assert_eq!(kb.len(), CommandManager::default_keybindings().len());
+    }
+
+    #[test]
+    fn a_custom_key_with_a_bad_command_replaces_nothing() {
+        let kb = merged(&[("V", "not a command at all")]);
+        assert!(!kb.contains_key("V"));
+        assert!(matches!(
+            kb.get("Shift+v").map(Vec::as_slice),
+            Some([Command::SaveView])
+        ));
+    }
+
+    #[test]
+    fn an_unrelated_custom_key_removes_nothing() {
+        let defaults = CommandManager::default_keybindings();
+        let kb = merged(&[("F12", "noop")]);
+        assert_eq!(kb.len(), defaults.len() + 1);
+        assert!(defaults.keys().all(|key| kb.contains_key(key)));
+    }
+
+    #[cfg(not(feature = "share_clipboard"))]
+    #[test]
+    fn there_is_no_alt_v_binding_without_share() {
+        assert!(!CommandManager::default_keybindings().contains_key("Alt+v"));
+    }
+
+    #[test]
+    fn a_view_without_support_says_unsupported() {
+        assert_eq!(
+            unsupported_here(&Command::SaveView),
+            Some("The command \"save view\" is unsupported in this view".into())
+        );
+        assert_eq!(
+            unsupported_here(&Command::Save),
+            Some("The command \"save\" is unsupported in this view".into())
+        );
+        #[cfg(feature = "share_clipboard")]
+        assert_eq!(
+            unsupported_here(&Command::ShareView),
+            Some("The command \"share view\" is unsupported in this view".into())
+        );
+        assert_eq!(unsupported_here(&Command::Noop), None);
+    }
+
+    /// Every command the default handler answers with the unsupported error, one value per
+    /// variant of `unsupported_commands!` and `unsupported_share_commands!` (a variant's
+    /// arguments do not change the answer): each gets the text.
+    #[test]
+    fn every_command_the_default_handler_refuses_has_a_text() {
+        use crate::command::{
+            GotoMode, InsertSource, JumpMode, MoveAmount, MoveMode, ShiftMode, SortDirection,
+            SortKey, TargetMode,
+        };
+        use crate::spotify::UriType;
+        use crate::spotify_url::SpotifyUrl;
+        let refused = vec![
+            Command::Queue,
+            Command::PlayNext,
+            Command::Play,
+            Command::Save,
+            Command::SaveQueue,
+            Command::SaveView,
+            Command::Add,
+            Command::Delete,
+            Command::Focus("library".into()),
+            Command::Back,
+            Command::Open(TargetMode::Selected),
+            Command::Menu(TargetMode::Selected),
+            Command::Goto(GotoMode::Album),
+            Command::Move(MoveMode::Down, MoveAmount::Integer(1)),
+            Command::Shift(ShiftMode::Up, None),
+            Command::Jump(JumpMode::Next),
+            Command::Insert(InsertSource::Input(SpotifyUrl::new("x", UriType::Track))),
+            Command::ShowRecommendations(TargetMode::Selected),
+            Command::Sort(SortKey::Title, SortDirection::Ascending),
+            Command::LyricsScrollUp,
+            Command::LyricsScrollDown,
+            Command::LyricsOffset(1),
+            Command::LyricsProviderCycle,
+            Command::LyricsRefetch,
+            Command::LyricsCopyLine,
+            Command::LyricsCopyAll,
+            Command::LyricsSeek,
+            Command::JukeboxViewCycle,
+            Command::JukeboxBounce,
+            Command::JukeboxSeekToBeat,
+            Command::JukeboxSettings,
+            Command::JukeboxGraphics,
+            Command::JukeboxSongSettings,
+        ];
+        #[cfg(feature = "share_clipboard")]
+        let refused = {
+            let mut refused = refused;
+            refused.extend([Command::Share(TargetMode::Selected), Command::ShareView]);
+            refused
+        };
+        for cmd in &refused {
+            assert_eq!(
+                unsupported_here(cmd),
+                Some(format!(
+                    "The command \"{}\" is unsupported in this view",
+                    cmd.basename()
+                )),
+                "{cmd:?}"
+            );
+        }
+    }
 
     #[test]
     fn u_updates_the_tab_and_shift_u_the_whole_library() {

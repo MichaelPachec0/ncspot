@@ -1,4 +1,3 @@
-use parking_lot::RwLock;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,9 +8,11 @@ use crate::library::Library;
 use crate::model::playable::Playable;
 use crate::model::track::Track;
 use crate::queue::Queue;
+use crate::radio::{self, Seed, WebRequest, WebSimilar};
 use crate::spotify::Spotify;
 use crate::traits::{IntoBoxedViewExt, ListItem, ViewExt};
-use crate::ui::{artist::ArtistView, listview::ListView};
+use crate::ui::artist::ArtistView;
+use crate::ui::radio::RadioView;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Artist {
@@ -38,6 +39,36 @@ impl Artist {
             && self.tracks.is_none()
         {
             self.tracks = spotify.api.artist_top_tracks(artist_id).ok();
+        }
+    }
+
+    /// What "similar" starts from: the artist's radio playlist; nothing without an id.
+    pub(crate) fn radio_seed(&self) -> Option<Seed> {
+        let id = self.id.as_ref()?;
+        Some(Seed::RadioPlaylist(format!("spotify:artist:{id}")))
+    }
+
+    /// The Web API recommendations seeded by this artist, as data.
+    pub(crate) fn web_similar(
+        &mut self,
+        spotify: &Spotify,
+        request: &WebRequest<'_>,
+    ) -> WebSimilar {
+        let Some(id) = self.id.as_ref().map(|id| id.to_string()) else {
+            return WebSimilar::Nothing;
+        };
+        let Some(answer) =
+            request.send(|| spotify.api.recommendations(Some(vec![&id]), None, None))
+        else {
+            return WebSimilar::Dropped;
+        };
+        match answer {
+            Err(_) => WebSimilar::Failed,
+            Ok(r) if r.tracks.is_empty() => WebSimilar::Nothing,
+            Ok(r) => WebSimilar::Tracks {
+                title: format!("Similar to Artist \"{}\"", self.name),
+                tracks: r.tracks.iter().map(Track::from).collect(),
+            },
         }
     }
 }
@@ -177,25 +208,13 @@ impl ListItem for Artist {
         queue: Arc<Queue>,
         library: Arc<Library>,
     ) -> Option<Box<dyn ViewExt>> {
-        let id = self.id.as_ref()?.to_string();
-
+        let seed = self.radio_seed()?;
+        let mut item = self.clone();
         let spotify = queue.get_spotify();
-        let recommendations: Option<Vec<Track>> = spotify
-            .api
-            .recommendations(Some(vec![&id]), None, None)
-            .ok()
-            .map(|r| r.tracks)
-            .map(|tracks| tracks.iter().map(Track::from).collect());
-
-        recommendations.map(|tracks| {
-            ListView::new(
-                Arc::new(RwLock::new(tracks)),
-                queue.clone(),
-                library.clone(),
-            )
-            .with_title(&format!("Similar to Artist \"{}\"", self.name))
-            .into_boxed_view_ext()
-        })
+        let attached = radio::fetch(&queue, &library, seed, move |request| {
+            item.web_similar(&spotify, request)
+        });
+        Some(RadioView::new(queue, library, attached).into_boxed_view_ext())
     }
 
     fn share_url(&self) -> Option<String> {
@@ -220,5 +239,55 @@ impl ListItem for Artist {
 
     fn as_listitem(&self) -> Box<dyn ListItem> {
         Box::new(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::events::EventManager;
+    use crate::radio::WebSimilar;
+    use crate::spotify::Spotify;
+
+    // Spotify::new_for_test has no token, so any Web call made here fails before it is sent
+    // (nothing reaches the network); a test relies on that only where it says so.
+    fn spotify() -> Spotify {
+        let cfg = Config::new_for_test();
+        Spotify::new_for_test(cfg, EventManager::new_for_test())
+    }
+
+    #[test]
+    fn artist_web_similar_is_nothing_without_an_id() {
+        let mut a = Artist::new("x".into(), "A".into());
+        a.id = None;
+        assert!(matches!(
+            a.web_similar(&spotify(), &crate::radio::always_wanted()),
+            WebSimilar::Nothing
+        ));
+    }
+
+    #[test]
+    fn artist_web_similar_is_failed_when_the_call_fails() {
+        let mut a = Artist::new("4Z8W4fKeB5YxbusRsdQVPb".into(), "A".into());
+        // No token in the test Spotify: the Web call fails before it is sent.
+        assert!(matches!(
+            a.web_similar(&spotify(), &crate::radio::always_wanted()),
+            WebSimilar::Failed
+        ));
+    }
+
+    #[test]
+    fn each_item_kind_gives_its_seed() {
+        use crate::radio::Seed;
+        let mut a = Artist::new("4Z8W4fKeB5YxbusRsdQVPb".into(), "A".into());
+        assert_eq!(
+            a.radio_seed(),
+            Some(Seed::RadioPlaylist(
+                "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb".into()
+            ))
+        );
+        a.id = None;
+        assert_eq!(a.radio_seed(), None);
     }
 }

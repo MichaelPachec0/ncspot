@@ -524,7 +524,7 @@ mod tests {
     fn the_context_menu_of_a_track_row_offers_play_next_and_queue() {
         let (queue, library) = setup();
         let item = TopItem::Track(playable_track("t1")).as_listitem();
-        let mut menu = ContextMenu::new(item.as_ref(), queue, library);
+        let mut menu = ContextMenu::new(item.as_ref(), queue, library, None);
         let labels = menu.get_mut().labels_for_test();
         assert!(labels.iter().any(|l| l == "Play next"), "{labels:?}");
         assert!(labels.iter().any(|l| l == "Queue"), "{labels:?}");
@@ -785,7 +785,7 @@ mod tests {
     fn a_section_track_offers_play_next_and_queue() {
         let (queue, library) = setup();
         let item = section_track("t1").as_listitem();
-        let mut menu = ContextMenu::new(item.as_ref(), queue, library);
+        let mut menu = ContextMenu::new(item.as_ref(), queue, library, None);
         let labels = menu.get_mut().labels_for_test();
         assert!(labels.iter().any(|l| l == "Play next"), "{labels:?}");
         assert!(labels.iter().any(|l| l == "Queue"), "{labels:?}");
