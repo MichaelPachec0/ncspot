@@ -119,6 +119,7 @@ fn acts_on_selection(cmd: &Command) -> bool {
         | Command::Rename(_)
         | Command::Goto(_) => true,
         Command::Open(TargetMode::Selected)
+        | Command::Menu(TargetMode::Selected)
         | Command::ShowRecommendations(TargetMode::Selected) => true,
         #[cfg(feature = "share_clipboard")]
         Command::Share(TargetMode::Selected) => true,

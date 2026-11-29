@@ -38,6 +38,7 @@ const SHARE_CMD: &str = "share";
 const SHARE_VIEW_CMD: &str = "share view";
 const BACK_CMD: &str = "back";
 const OPEN_CMD: &str = "open";
+const MENU_CMD: &str = "menu";
 const GOTO_CMD: &str = "goto";
 const MOVE_CMD: &str = "move";
 const SHIFT_CMD: &str = "shift";
@@ -108,6 +109,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     SHARE_VIEW_CMD,
     BACK_CMD,
     OPEN_CMD,
+    MENU_CMD,
     GOTO_CMD,
     MOVE_CMD,
     SHIFT_CMD,
@@ -332,6 +334,8 @@ pub enum Command {
     ShareView,
     Back,
     Open(TargetMode),
+    /// Open the context menu of the selected row or the playing track, whatever its kind.
+    Menu(TargetMode),
     Goto(GotoMode),
     Move(MoveMode, MoveAmount),
     Shift(ShiftMode, Option<i32>),
@@ -386,7 +390,7 @@ impl fmt::Display for Command {
             },
             #[cfg(feature = "share_clipboard")]
             Self::Share(mode) => vec![mode.to_string()],
-            Self::Open(mode) => vec![mode.to_string()],
+            Self::Open(mode) | Self::Menu(mode) => vec![mode.to_string()],
             #[cfg(feature = "harness")]
             Self::Harness(HarnessCommand::Open(target)) => vec!["open".into(), target.clone()],
             #[cfg(feature = "harness")]
@@ -558,6 +562,7 @@ impl Command {
             Self::ShareView => SHARE_VIEW_CMD,
             Self::Back => BACK_CMD,
             Self::Open(_) => OPEN_CMD,
+            Self::Menu(_) => MENU_CMD,
             Self::Goto(_) => GOTO_CMD,
             Self::Move(_, _) => MOVE_CMD,
             Self::Shift(_, _) => SHIFT_CMD,
@@ -944,6 +949,22 @@ pub fn parse(input: &str) -> Result<Vec<Command>, CommandParseError> {
                         }),
                     }?;
                     Command::Open(target_mode)
+                }
+                MENU_CMD => {
+                    let &target_mode_raw = args.first().ok_or(E::InsufficientArgs {
+                        cmd: command.into(),
+                        hint: Some("selected|current".into()),
+                    })?;
+                    let target_mode = match target_mode_raw {
+                        "selected" => Ok(TargetMode::Selected),
+                        "current" => Ok(TargetMode::Current),
+                        _ => Err(E::BadEnumArg {
+                            arg: target_mode_raw.into(),
+                            accept: vec!["selected".into(), "current".into()],
+                            optional: false,
+                        }),
+                    }?;
+                    Command::Menu(target_mode)
                 }
                 GOTO_CMD => {
                     let &goto_mode_raw = args.first().ok_or(E::InsufficientArgs {
@@ -1386,6 +1407,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_menu_like_open() {
+        assert!(matches!(
+            parse("menu selected").as_deref(),
+            Ok([Command::Menu(TargetMode::Selected)])
+        ));
+        assert!(matches!(
+            parse("menu current").as_deref(),
+            Ok([Command::Menu(TargetMode::Current)])
+        ));
+        for cmd in ["menu selected", "menu current"] {
+            assert_eq!(parse(cmd).unwrap()[0].to_string(), cmd);
+        }
+        let missing = parse("menu").unwrap_err();
+        let open_missing = parse("open").unwrap_err();
+        assert!(matches!(
+            missing,
+            CommandParseError::InsufficientArgs { .. }
+        ));
+        assert_eq!(
+            missing.to_string(),
+            open_missing.to_string().replace("open", "menu")
+        );
+        let bad = parse("menu nope").unwrap_err();
+        assert!(matches!(bad, CommandParseError::BadEnumArg { .. }));
+        assert_eq!(bad.to_string(), parse("open nope").unwrap_err().to_string());
+    }
+
+    #[test]
     fn parses_sort_custom_without_a_direction() {
         assert!(matches!(
             parse("sort custom").as_deref(),
@@ -1560,6 +1609,7 @@ mod tests {
     fn one_shot_and_menu_commands_ignore_count() {
         let ineligible = [
             Command::Open(TargetMode::Selected),
+            Command::Menu(TargetMode::Selected),
             Command::Goto(GotoMode::Album),
             Command::Play,
             Command::TogglePlay,

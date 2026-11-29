@@ -44,6 +44,7 @@ macro_rules! unsupported_commands {
             | Command::Focus(_)
             | Command::Back
             | Command::Open(_)
+            | Command::Menu(_)
             | Command::Goto(_)
             | Command::Move(_, _)
             | Command::Shift(_, _)
@@ -804,7 +805,8 @@ impl CommandManager {
         kb.insert("Backspace".into(), vec![Command::Back]);
 
         kb.insert("o".into(), vec![Command::Open(TargetMode::Selected)]);
-        kb.insert("Shift+o".into(), vec![Command::Open(TargetMode::Current)]);
+        kb.insert("Shift+o".into(), vec![Command::Menu(TargetMode::Selected)]);
+        kb.insert("Alt+o".into(), vec![Command::Menu(TargetMode::Current)]);
         kb.insert("a".into(), vec![Command::Goto(GotoMode::Album)]);
         kb.insert("Shift+a".into(), vec![Command::Goto(GotoMode::Artist)]);
 
@@ -1026,6 +1028,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn menu_keys_and_open_keys_are_bound_by_default() {
+        use crate::command::TargetMode;
+        let kb = CommandManager::default_keybindings();
+        assert!(matches!(
+            kb.get("Shift+o").map(Vec::as_slice),
+            Some([Command::Menu(TargetMode::Selected)])
+        ));
+        assert!(matches!(
+            kb.get("Alt+o").map(Vec::as_slice),
+            Some([Command::Menu(TargetMode::Current)])
+        ));
+        assert!(matches!(
+            kb.get("o").map(Vec::as_slice),
+            Some([Command::Open(TargetMode::Selected)])
+        ));
+        assert!(
+            !kb.values()
+                .flatten()
+                .any(|c| matches!(c, Command::Open(TargetMode::Current))),
+            "no default key maps to open current"
+        );
+        assert_eq!(
+            CommandManager::parse_keybinding("Alt+o"),
+            Some(cursive::event::Event::AltChar('o'))
+        );
+    }
+
     fn merged(custom: &[(&str, &str)]) -> std::collections::HashMap<String, Vec<Command>> {
         let mut kb = CommandManager::default_keybindings();
         let custom = custom
@@ -1144,6 +1174,7 @@ mod tests {
             Command::Focus("library".into()),
             Command::Back,
             Command::Open(TargetMode::Selected),
+            Command::Menu(TargetMode::Selected),
             Command::Goto(GotoMode::Album),
             Command::Move(MoveMode::Down, MoveAmount::Integer(1)),
             Command::Shift(ShiftMode::Up, None),
