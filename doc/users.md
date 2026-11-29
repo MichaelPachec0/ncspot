@@ -126,7 +126,8 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | Key                           | Command                                                                                                   |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------|
 | <kbd>O</kbd>                  | Open a detail view or context for the **selected item**.                                                  |
-| <kbd>Shift</kbd>+<kbd>O</kbd> | Open a context menu for the **currently playing track**.                                                  |
+| <kbd>Shift</kbd>+<kbd>O</kbd> | Open the context menu of the **selected item**, whatever its kind (`menu selected`).                      |
+| <kbd>Alt</kbd>+<kbd>O</kbd>   | Open a context menu for the **currently playing track** (`menu current`).                                 |
 | <kbd>A</kbd>                  | Open the **album view** for the selected item.                                                            |
 | <kbd>Shift</kbd>+<kbd>A</kbd> | Open the **artist view** for the selected item.                                                           |
 | <kbd>M</kbd>                  | Open the **radio view** (`similar`) for the **selected item**.                                            |
@@ -134,6 +135,9 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | <kbd>Ctrl</kbd>+<kbd>V</kbd>  | Open the context menu for a Spotify link in your clipboard (if built with the `share_clipboard` feature). |
 | <kbd>Shift</kbd>+<kbd>V</kbd> | Save (follow) the **playlist** the open view shows.                                                       |
 | <kbd>Backspace</kbd>          | Close the current view.                                                                                   |
+
+<kbd>Shift</kbd>+<kbd>O</kbd> opens the context menu of the selected item for every kind of item, so
+the menu of a playlist, album, artist or show (Pin, Rename, Save, Share, ...) is reachable by key.
 
 When pressing <kbd>O</kbd>:
 
@@ -262,6 +266,7 @@ Note: \<FOO\> - mandatory arg; [BAR] - optional arg
 | `search` \<SEARCH\>                                              | Search for a song/artist/album/etc.                                                                                                                                                                                                                             |
 | `clear`                                                          | Clear the queue.                                                                                                                                                                                                                                                |
 | `share` \<ITEM\>                                                 | Copy a shareable URL of the item to the system clipboard. Requires the `share_clipboard` feature.<br/>\* Valid values for ITEM: `selected`, `current`, `view` (the playlist the open view shows)                                                                |
+| `menu` \<ITEM\>                                                  | Open the context menu of the item, whatever its kind (`open` opens a detail view where there is one).<br/>\* Valid values for ITEM: `selected`, `current`. Default keys: <kbd>Shift</kbd>+<kbd>O</kbd>, <kbd>Alt</kbd>+<kbd>O</kbd>.                            |
 | `newplaylist` \<NAME\>                                           | Create a new playlist.                                                                                                                                                                                                                                          |
 | `rename` \<NAME\>                                                | Rename the selected playlist (Playlists tab or open playlist). Only your own playlists. Also in the context menu. |
 | `shift` `up`\|`down` [N]                                          | Move the selected track N rows (default 1; a negative N flips the direction), clamped to the first or last row. Works in the queue and in an open playlist that is yours or collaborative and in custom order (`sort custom`). Default keys: <kbd>Shift</kbd>+<kbd>Up</kbd>, <kbd>Shift</kbd>+<kbd>Down</kbd>. |

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `menu` command opens the context menu of the selected row or the playing track
 - Top tab in search with Spotify's top results and featured playlists
 - Per-kind sections in the search Top tab; `search_top_rows_per_kind` sets how many rows each shows
 - Playlist folders and pinned playlists in the Playlists tab
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Shift+o` opens the context menu of the selected row for any item kind (`menu selected`) and `Alt+o` that of the playing track (`menu current`); `open current` has no default key
 - `similar` opens a radio view at once that shows `Loading...`, then Spotify's radio playlist (tracks, albums, artists) or the tracks of a playlist's station, and says so when there is none
 - The tab bar scrolls and marks hidden tabs with `<-` and `->` when the tab titles do not fit
 - Playlists load over Spotify's internal API, including Spotify-owned playlists
