@@ -2977,11 +2977,23 @@ impl Library {
     }
 
     /// Check whether `playlist` is in the library but not created by the library's owner.
+    /// A row without an owner id (Browse) is decided by the stored playlist of the same id.
     pub fn is_followed_playlist(&self, playlist: &Playlist) -> bool {
-        self.user_id
-            .as_ref()
-            .map(|id| id != &playlist.owner_id)
-            .unwrap_or(false)
+        let Some(user) = self.user_id.as_ref() else {
+            return false;
+        };
+        if playlist.owner_id.is_empty() {
+            let stored = self
+                .playlists
+                .read()
+                .iter()
+                .find(|p| p.id == playlist.id)
+                .map(|p| p.owner_id.clone());
+            if let Some(owner) = stored {
+                return user != &owner;
+            }
+        }
+        user != &playlist.owner_id
     }
 
     /// Add `playlist` to the user's library by following it as the logged in user: the
@@ -3087,9 +3099,10 @@ fn is_current(store: &[Playlist], remote: &Playlist) -> bool {
         .any(|p| p.id == remote.id && p.snapshot_id == remote.snapshot_id && p.tracks.is_some())
 }
 
-/// Whether `owner_id` is the logged-in user; an unknown user owns nothing.
+/// Whether `owner_id` is the logged-in user; an unknown user owns nothing, and neither does an
+/// empty owner id (a Browse row carries none).
 pub(crate) fn is_owned(owner_id: &str, user_id: Option<&str>) -> bool {
-    Some(owner_id) == user_id
+    !owner_id.is_empty() && Some(owner_id) == user_id
 }
 
 /// The snapshot a listed playlist is compared and stored with. Owned playlists use the free
@@ -3137,6 +3150,12 @@ fn merge_listed(
         local.name = remote.name.clone();
         local.num_tracks = remote.num_tracks;
         local.tracks_unknown = remote.tracks_unknown;
+        if local.owner_id.is_empty() && !remote.owner_id.is_empty() {
+            local.owner_id = remote.owner_id.clone();
+        }
+        if local.owner_name.is_none() && remote.owner_name.is_some() {
+            local.owner_name = remote.owner_name.clone();
+        }
     };
     let mut items_complete = true;
     for remote in listed {
@@ -3952,6 +3971,52 @@ mod test {
         assert!(is_owned("me", Some("me")));
         assert!(!is_owned("spotify", Some("me")));
         assert!(!is_owned("me", None));
+    }
+
+    #[test]
+    fn an_empty_owner_id_is_never_owned() {
+        assert!(!is_owned("", Some("")));
+        // Regression check: passes before the change too.
+        assert!(!is_owned("", Some("me")));
+    }
+
+    #[test]
+    fn an_ownerless_row_follows_the_stored_playlists_owner() {
+        let mut library = test_library();
+        Arc::get_mut(&mut library).unwrap().user_id = Some("me".into());
+        library.playlists.write().push(Playlist {
+            owner_id: "me".into(),
+            ..playlist("p1")
+        });
+        assert!(!library.is_followed_playlist(&playlist("p1")));
+        // Regression check: not stored, so decided as before.
+        assert!(library.is_followed_playlist(&playlist("p2")));
+    }
+
+    #[test]
+    fn refresh_fills_an_empty_owner_and_name_only() {
+        let mut store = vec![Playlist {
+            tracks: Some(vec![]),
+            owner_name: Some("Spotify".into()),
+            ..listed("a", "1")
+        }];
+        let remote = Playlist {
+            owner_id: "o".into(),
+            owner_name: None,
+            ..listed("a", "1")
+        };
+        assert!(merge_listed(&mut store, &[remote], false, |_| None));
+        assert_eq!(store[0].owner_id, "o");
+        assert_eq!(store[0].owner_name.as_deref(), Some("Spotify"));
+
+        let remote = Playlist {
+            owner_id: "x".into(),
+            owner_name: Some("Other".into()),
+            ..listed("a", "1")
+        };
+        assert!(merge_listed(&mut store, &[remote], false, |_| None));
+        assert_eq!(store[0].owner_id, "o", "non-empty local owner kept");
+        assert_eq!(store[0].owner_name.as_deref(), Some("Spotify"));
     }
 
     #[test]

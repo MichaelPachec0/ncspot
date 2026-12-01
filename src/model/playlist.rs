@@ -608,6 +608,9 @@ impl ListItem for Playlist {
     }
 
     fn share_url(&self) -> Option<String> {
+        if self.owner_id.is_empty() {
+            return Some(format!("https://open.spotify.com/playlist/{}", self.id));
+        }
         Some(format!(
             "https://open.spotify.com/user/{}/playlist/{}",
             self.owner_id, self.id
@@ -659,6 +662,22 @@ mod tests {
             tracks_unknown: true,
             web_loaded: false,
         }
+    }
+
+    #[test]
+    fn share_url_has_both_forms() {
+        assert_eq!(
+            unknown().share_url().as_deref(),
+            Some("https://open.spotify.com/user/o/playlist/p1")
+        );
+        let ownerless = Playlist {
+            owner_id: String::new(),
+            ..unknown()
+        };
+        assert_eq!(
+            ownerless.share_url().as_deref(),
+            Some("https://open.spotify.com/playlist/p1")
+        );
     }
 
     #[test]
