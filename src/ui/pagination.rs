@@ -1,4 +1,5 @@
 use crate::library::Library;
+use crate::rate_limit::NoWaits;
 use crate::traits::ListItem;
 use crate::utils::OnDrop;
 use log::debug;
@@ -65,14 +66,22 @@ impl<I: ListItem + Clone> ApiResult<I> {
         (self.offset() + self.limit) >= self.total
     }
 
+    /// Page `pagination` through this result. Once a page fails no more pages are offered or
+    /// asked for: scrolling to the end does not send the failed request again.
     pub fn apply_pagination(self, pagination: &Pagination<I>) {
         let total = self.total as usize;
         let fetched_items = self.items.read().len();
+        let position = pagination.position();
         pagination.set(
             fetched_items,
             total,
             Box::new(move |_| {
-                self.next();
+                if !self.failed() {
+                    self.next();
+                }
+                if self.failed() {
+                    position.set(None, total);
+                }
             }),
         )
     }
@@ -103,40 +112,6 @@ impl<I: ListItem + Clone> ApiResult<I> {
             None
         }
     }
-}
-
-/// Run `fetch` on a background thread and fill `content` with its first page, so a view can be
-/// built on the UI thread without waiting on the network or the rate limiter. Later pages are
-/// appended to `content` through `pagination`. `redraw` runs once the first page is in.
-pub fn fill_in_background<I, F, R>(
-    content: Arc<RwLock<Vec<I>>>,
-    pagination: Pagination<I>,
-    fetch: F,
-    redraw: R,
-) where
-    I: ListItem + Clone + Send + Sync + 'static,
-    F: FnOnce() -> ApiResult<I> + Send + 'static,
-    R: FnOnce() + Send + 'static,
-{
-    std::thread::spawn(move || {
-        let result = fetch();
-        let first_page = result.items.read().clone();
-        let loaded = {
-            let mut content = content.write();
-            content.extend(first_page);
-            content.len()
-        };
-        pagination.set(
-            loaded,
-            result.total as usize,
-            Box::new(move |content| {
-                if let Some(items) = result.next() {
-                    content.write().extend(items);
-                }
-            }),
-        );
-        redraw();
-    });
 }
 
 pub type Paginator<I> = Box<dyn Fn(Arc<RwLock<Vec<I>>>) + Send + Sync>;
@@ -289,6 +264,9 @@ impl<I: ListItem + Clone> Pagination<I> {
         });
         std::thread::spawn(move || {
             let _guard = guard;
+            // Later pages of a Web list are sent once and never wait out a rate limit.
+            let _no_waits = NoWaits::enter();
+            // Later pages of a Web list are sent once and never wait out a rate limit.
             let cb = pagination.callback.read();
             if let Some(ref cb) = *cb {
                 debug!("calling paginator!");
@@ -389,42 +367,6 @@ mod test {
         assert!(calls.load(Ordering::SeqCst) <= 2);
     }
 
-    #[test]
-    fn fill_in_background_returns_before_the_first_page() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        let (release, gate) = mpsc::channel::<()>();
-        let (redrawn, redraw_seen) = mpsc::channel::<()>();
-        let content: Arc<RwLock<Vec<Playlist>>> = Arc::new(RwLock::new(Vec::new()));
-        let pagination = Pagination::default();
-
-        fill_in_background(
-            content.clone(),
-            pagination.clone(),
-            move || {
-                gate.recv().unwrap();
-                ApiResult::new(1, three_pages(false))
-            },
-            move || redrawn.send(()).unwrap(),
-        );
-
-        // The first page is still held back, so nothing is loaded yet.
-        assert!(content.read().is_empty());
-        assert_eq!(pagination.max_content(), None);
-
-        release.send(()).unwrap();
-        redraw_seen.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(content.read().len(), 1);
-        assert_eq!(pagination.loaded_content(), 1);
-        assert_eq!(pagination.max_content(), Some(3));
-
-        // The paginator appends later pages to the view's own list.
-        let callback = pagination.callback.read();
-        callback.as_ref().unwrap()(content.clone());
-        assert_eq!(content.read().len(), 2);
-    }
-
     fn test_library() -> Arc<Library> {
         let cfg = crate::config::Config::new_for_test();
         let ev = crate::events::EventManager::new_for_test();
@@ -484,6 +426,49 @@ mod test {
         release.send(()).unwrap();
         wait_not_busy(&pagination);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_page_stops_further_page_calls() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let fetch: Arc<FetchPageFn<Playlist>> = Arc::new(move |offset| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (offset == 0).then(|| ApiPage {
+                offset,
+                total: 3,
+                items: vec![item("0")],
+            })
+        });
+        let result = ApiResult::new(1, fetch);
+        let content = result.items.clone();
+        let pagination: Pagination<Playlist> = Pagination::default();
+        result.apply_pagination(&pagination);
+        assert!(pagination.can_load_more());
+        let library = test_library();
+        pagination.call(&content, library.clone());
+        wait_not_busy(&pagination);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!pagination.can_load_more());
+        pagination.call(&content, library);
+        wait_not_busy(&pagination);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_paginator_thread_does_not_wait_for_rate_limits() {
+        let pagination: Pagination<Playlist> = Pagination::default();
+        let may_wait = Arc::new(parking_lot::Mutex::new(None));
+        let seen = may_wait.clone();
+        pagination.set(
+            0,
+            3,
+            Box::new(move |_| *seen.lock() = Some(crate::rate_limit::may_wait())),
+        );
+        let content = Arc::new(RwLock::new(vec![item("a")]));
+        pagination.call(&content, test_library());
+        wait_not_busy(&pagination);
+        assert_eq!(*may_wait.lock(), Some(false));
     }
 
     #[test]

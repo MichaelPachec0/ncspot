@@ -369,7 +369,13 @@ impl SearchBackend for WebApi {
     ) -> Result<Outcome, InternalError> {
         let name = op.name();
         self.run_internal_uncounted(Area::Search, retries, |session| {
-            pathfinder::query(session, name, hash.to_string(), variables.clone())
+            pathfinder::query(
+                session,
+                name,
+                op.root(),
+                hash.to_string(),
+                variables.clone(),
+            )
         })
     }
 

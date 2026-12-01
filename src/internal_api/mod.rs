@@ -3,6 +3,7 @@
 //! the Web API stays as the fallback for every call.
 
 pub mod bridge;
+pub mod browse;
 pub mod collection;
 pub mod convert;
 pub mod error;
@@ -18,8 +19,9 @@ pub mod search;
 #[cfg(test)]
 mod live_tests;
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -35,6 +37,9 @@ use error::InternalError;
 
 /// Whether the internal API is used when the configuration has no `internal_api` key.
 pub const INTERNAL_API_DEFAULT: bool = true;
+
+/// Distinct failing requests of one operation after which it is given up.
+pub const STRIKES_TO_GIVE_UP: usize = 3;
 
 /// The internal API switches, resolved once at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +58,8 @@ pub struct Settings {
     pub search: bool,
     /// `[internal_api_areas] recommendations`.
     pub recommendations: bool,
+    /// `[internal_api_areas] browse`.
+    pub browse: bool,
 }
 
 impl Settings {
@@ -66,6 +73,7 @@ impl Settings {
             playlists: areas.playlists.unwrap_or(true),
             search: areas.search.unwrap_or(true),
             recommendations: areas.recommendations.unwrap_or(true),
+            browse: areas.browse.unwrap_or(true),
         }
     }
 
@@ -78,6 +86,7 @@ impl Settings {
                 Area::Playlists => self.playlists,
                 Area::Search => self.search,
                 Area::Recommendations => self.recommendations,
+                Area::Browse => self.browse,
             }
     }
 
@@ -106,6 +115,8 @@ pub enum Area {
     Search,
     /// Radio for the "similar" actions.
     Recommendations,
+    /// Browse categories and their content.
+    Browse,
 }
 
 impl Area {
@@ -117,6 +128,7 @@ impl Area {
             Self::Playlists => "playlists",
             Self::Search => "search",
             Self::Recommendations => "recommendations",
+            Self::Browse => "browse",
         }
     }
 }
@@ -155,6 +167,10 @@ pub struct InternalApi {
     search_stats: Arc<AreaStats>,
     latched_recommendations: Arc<AtomicBool>,
     recommendations_stats: Arc<AreaStats>,
+    latched_browse: Arc<AtomicBool>,
+    browse_stats: Arc<AreaStats>,
+    strikes: Arc<Mutex<HashMap<hashes::Operation, HashSet<u64>>>>,
+    related_retired: Arc<AtomicBool>,
     hashes: hashes::HashStore,
 }
 
@@ -174,6 +190,10 @@ impl InternalApi {
             search_stats: Arc::new(AreaStats::default()),
             latched_recommendations: Arc::new(AtomicBool::new(false)),
             recommendations_stats: Arc::new(AreaStats::default()),
+            latched_browse: Arc::new(AtomicBool::new(false)),
+            browse_stats: Arc::new(AreaStats::default()),
+            strikes: Arc::new(Mutex::new(HashMap::new())),
+            related_retired: Arc::new(AtomicBool::new(false)),
             hashes: hashes::HashStore::default(),
         }
     }
@@ -213,6 +233,7 @@ impl InternalApi {
             Area::Playlists => &self.latched_playlists,
             Area::Search => &self.latched_search,
             Area::Recommendations => &self.latched_recommendations,
+            Area::Browse => &self.latched_browse,
         }
     }
 
@@ -228,6 +249,7 @@ impl InternalApi {
             Area::Playlists => &self.playlists_stats,
             Area::Search => &self.search_stats,
             Area::Recommendations => &self.recommendations_stats,
+            Area::Browse => &self.browse_stats,
         }
     }
 
@@ -255,6 +277,30 @@ impl InternalApi {
     /// Latch `area` for the rest of the session. True when this call set it.
     pub fn latch(&self, area: Area) -> bool {
         !self.latch_flag(area).swap(true, Ordering::Relaxed)
+    }
+
+    /// Record that the request `key` of `op` ended unreadable, refused or denied; returns the
+    /// number of distinct keys since the last clear.
+    pub fn strike(&self, op: hashes::Operation, key: u64) -> usize {
+        let mut strikes = self.strikes.lock();
+        let keys = strikes.entry(op).or_default();
+        keys.insert(key);
+        keys.len()
+    }
+
+    /// Forget the strikes of `op`.
+    pub fn clear_strikes(&self, op: hashes::Operation) {
+        self.strikes.lock().remove(&op);
+    }
+
+    /// Give up the related-artists query for the session. True when this call set it.
+    pub fn retire_related(&self) -> bool {
+        !self.related_retired.swap(true, Ordering::Relaxed)
+    }
+
+    /// Whether the related-artists query was given up.
+    pub fn related_retired(&self) -> bool {
+        self.related_retired.load(Ordering::Relaxed)
     }
 }
 
@@ -472,6 +518,7 @@ mod tests {
             playlists: true,
             search: true,
             recommendations: true,
+            browse: true,
         };
         let api = InternalApi::new(on);
         assert!(!api.skip(Area::Metadata));
@@ -588,6 +635,68 @@ mod tests {
     }
 
     #[test]
+    fn browse_area_has_its_own_switch_latch_and_counts() {
+        assert_eq!(Area::Browse.name(), "browse");
+        assert!(settings("internal_api = true").area_enabled(Area::Browse));
+        let off = settings("internal_api = true\n[internal_api_areas]\nbrowse = false\n");
+        assert!(!off.area_enabled(Area::Browse));
+        for area in [
+            Area::Metadata,
+            Area::Library,
+            Area::Playlists,
+            Area::Search,
+            Area::Recommendations,
+        ] {
+            assert!(off.area_enabled(area), "{}", area.name());
+        }
+        assert!(!settings("internal_api = false").area_enabled(Area::Browse));
+
+        let api = InternalApi::new(settings("internal_api = true"));
+        assert!(api.latch(Area::Browse));
+        assert!(api.skip(Area::Browse));
+        for area in [
+            Area::Metadata,
+            Area::Library,
+            Area::Playlists,
+            Area::Search,
+            Area::Recommendations,
+        ] {
+            assert!(!api.skip(area), "{}", area.name());
+        }
+        api.count_ok(Area::Browse);
+        api.count_fallback(Area::Browse);
+        let c = api.area_counts(Area::Browse);
+        assert_eq!((c.internal_ok, c.fallback, c.latched), (1, 1, true));
+    }
+
+    #[test]
+    fn strikes_count_distinct_keys_per_operation() {
+        use hashes::Operation;
+        let api = InternalApi::new(settings("internal_api = true"));
+        let got: Vec<usize> = [1, 1, 2, 3]
+            .into_iter()
+            .map(|k| api.strike(Operation::BrowsePage, k))
+            .collect();
+        assert_eq!(got, [1, 1, 2, 3]);
+        assert_eq!(api.strike(Operation::BrowseAll, 1), 1);
+        api.clear_strikes(Operation::BrowsePage);
+        assert_eq!(api.strike(Operation::BrowsePage, 9), 1);
+        assert_eq!(api.strike(Operation::BrowseAll, 2), 2);
+        assert_eq!(STRIKES_TO_GIVE_UP, 3);
+    }
+
+    #[test]
+    fn retire_related_is_true_once() {
+        let api = InternalApi::new(settings("internal_api = true"));
+        assert!(!api.related_retired());
+        assert!(api.retire_related());
+        assert!(!api.retire_related());
+        assert!(api.related_retired());
+        assert!(!api.skip(Area::Metadata));
+        assert!(!api.skip(Area::Recommendations));
+    }
+
+    #[test]
     fn no_session_handle_means_no_session() {
         let api = InternalApi::new(Settings {
             enabled: true,
@@ -597,6 +706,7 @@ mod tests {
             playlists: true,
             search: true,
             recommendations: true,
+            browse: true,
         });
         assert!(api.session().is_none());
     }

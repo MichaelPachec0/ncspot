@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 use super::error::InternalError;
 use super::pathfinder::Outcome;
 
-/// One Pathfinder search operation.
+/// One Pathfinder operation: the six searches, related artists and the two Browse queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operation {
     Desktop,
@@ -22,16 +22,22 @@ pub enum Operation {
     Albums,
     Playlists,
     Podcasts,
+    ArtistRelated,
+    BrowseAll,
+    BrowsePage,
 }
 
 impl Operation {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Desktop,
         Self::Tracks,
         Self::Artists,
         Self::Albums,
         Self::Playlists,
         Self::Podcasts,
+        Self::ArtistRelated,
+        Self::BrowseAll,
+        Self::BrowsePage,
     ];
 
     /// The operation name Spotify uses, also the key in the override file.
@@ -43,6 +49,24 @@ impl Operation {
             Self::Albums => "searchAlbums",
             Self::Playlists => "searchPlaylists",
             Self::Podcasts => "searchPodcasts",
+            Self::ArtistRelated => "queryArtistRelated",
+            Self::BrowseAll => "browseAll",
+            Self::BrowsePage => "browsePage",
+        }
+    }
+
+    /// JSON pointer of the reply object the operation answers with.
+    pub fn root(self) -> &'static str {
+        match self {
+            Self::ArtistRelated => "/data/artistUnion",
+            Self::BrowseAll => "/data/browseStart",
+            Self::BrowsePage => "/data/browse",
+            Self::Desktop
+            | Self::Tracks
+            | Self::Artists
+            | Self::Albums
+            | Self::Playlists
+            | Self::Podcasts => "/data/searchV2",
         }
     }
 
@@ -66,6 +90,15 @@ impl Operation {
                 &["d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"]
             }
             Self::Podcasts => &["0195d9f61b43606d490bca64c3456e3593528cea6cc05c7e822c7c42beed0f4e"],
+            Self::ArtistRelated => {
+                &["3d031d6cb22a2aa7c8d203d49b49df731f58b1e2799cc38d9876d58771aa66f3"]
+            }
+            Self::BrowseAll => {
+                &["dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001"]
+            }
+            Self::BrowsePage => {
+                &["f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b"]
+            }
         }
     }
 }
@@ -439,6 +472,68 @@ pub fn rotate<T>(
     }
     if !rejected.is_empty() {
         // No hash answered this request, so the request may be the cause.
+        warn!(
+            "{}: request rejected (http 400) with {} hashes, none marked",
+            op.name(),
+            rejected.len()
+        );
+        return Err(RotateError::Rejected(rejected));
+    }
+    warn!("{}: every known hash is retired", op.name());
+    Err(RotateError::Retired)
+}
+
+/// What a reader made of one answer of a browse operation.
+#[derive(Debug, PartialEq)]
+pub enum Reply<T> {
+    /// The answer holds what was asked for (possibly an empty list).
+    Data(T),
+    /// Spotify says there is nothing under that id (`NotFound`, `GenericError`).
+    Missing,
+    /// The answer has an unexpected shape.
+    Unreadable,
+}
+
+/// Like [rotate], for the browse operations. Their readers never blame the hash: a
+/// `Reply::Unreadable` answer moves on to the next candidate and marks nothing, and only an
+/// HTTP 412 marks a hash bad. An HTTP 400 marks nothing and makes no suspect that [witness]
+/// can later condemn.
+pub fn rotate_reply<T>(
+    store: &HashStore,
+    op: Operation,
+    mut send: impl FnMut(&str) -> Result<Outcome, InternalError>,
+    mut read: impl FnMut(&serde_json::Value) -> Reply<T>,
+) -> Result<Reply<T>, RotateError> {
+    if store.is_retired(op) {
+        return Err(RotateError::Retired);
+    }
+    let mut rejected: Vec<Suspect> = Vec::new();
+    let mut unreadable = false;
+    for hash in store.candidates(op) {
+        if store.is_bad(op, &hash) {
+            continue;
+        }
+        let answered = store.answered(op, &hash);
+        match send(&hash) {
+            Ok(Outcome::Answer(answer) | Outcome::Partial(answer)) => match read(&answer) {
+                Reply::Data(value) => {
+                    store.mark_working(op, &hash);
+                    return Ok(Reply::Data(value));
+                }
+                Reply::Missing => return Ok(Reply::Missing),
+                Reply::Unreadable => unreadable = true,
+            },
+            Ok(Outcome::NoResult) => unreadable = true,
+            Ok(Outcome::BadHash) => retire(store, op, &hash),
+            Ok(Outcome::BadRequest) => rejected.push(Suspect { hash, answered }),
+            Err(err) => return Err(RotateError::Failed(err)),
+        }
+    }
+    if unreadable {
+        warn!("{}: no answer could be read, no hash marked", op.name());
+        return Ok(Reply::Unreadable);
+    }
+    if !rejected.is_empty() {
         warn!(
             "{}: request rejected (http 400) with {} hashes, none marked",
             op.name(),
@@ -938,5 +1033,241 @@ mod tests {
     #[test]
     fn a_missing_override_file_is_silent_and_empty() {
         assert!(load_overrides(Path::new("/nonexistent/pathfinder_hashes.json")).is_empty());
+    }
+
+    const NEW_OPS: [Operation; 3] = [
+        Operation::ArtistRelated,
+        Operation::BrowseAll,
+        Operation::BrowsePage,
+    ];
+
+    #[test]
+    fn names_round_trip_for_all_nine() {
+        assert_eq!(Operation::ALL.len(), 9);
+        for op in Operation::ALL {
+            assert_eq!(Operation::from_name(op.name()), Some(op));
+        }
+        assert_eq!(Operation::ArtistRelated.name(), "queryArtistRelated");
+        assert_eq!(Operation::BrowseAll.name(), "browseAll");
+        assert_eq!(Operation::BrowsePage.name(), "browsePage");
+    }
+
+    #[test]
+    fn roots_of_every_operation() {
+        assert_eq!(Operation::ArtistRelated.root(), "/data/artistUnion");
+        assert_eq!(Operation::BrowseAll.root(), "/data/browseStart");
+        assert_eq!(Operation::BrowsePage.root(), "/data/browse");
+        for op in Operation::ALL
+            .into_iter()
+            .filter(|op| !NEW_OPS.contains(op))
+        {
+            assert_eq!(op.root(), "/data/searchV2");
+        }
+    }
+
+    #[test]
+    fn new_operations_have_their_builtin_hash_with_a_search_only_saved_map() {
+        let (s, _) = store(
+            [],
+            [
+                ("searchDesktop", Operation::Desktop.builtin()[0]),
+                ("searchTracks", Operation::Tracks.builtin()[0]),
+            ],
+        );
+        assert_eq!(
+            s.candidates(Operation::ArtistRelated),
+            vec!["3d031d6cb22a2aa7c8d203d49b49df731f58b1e2799cc38d9876d58771aa66f3"]
+        );
+        assert_eq!(
+            s.candidates(Operation::BrowseAll),
+            vec!["dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001"]
+        );
+        assert_eq!(
+            s.candidates(Operation::BrowsePage),
+            vec!["f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b"]
+        );
+    }
+
+    #[test]
+    fn marking_search_bad_leaves_browse_and_the_reverse() {
+        let (s, _) = store([], []);
+        let search = Operation::Tracks.builtin()[0];
+        s.mark_bad(Operation::Tracks, search);
+        for op in NEW_OPS {
+            assert_eq!(s.candidates(op).len(), 1);
+        }
+        let hash = Operation::BrowseAll.builtin()[0];
+        s.mark_bad(Operation::BrowseAll, hash);
+        assert!(s.is_retired(Operation::BrowseAll));
+        assert!(!s.is_bad(Operation::Tracks, hash));
+        assert!(!s.is_retired(Operation::Albums));
+        assert!(!s.is_retired(Operation::ArtistRelated));
+    }
+
+    #[test]
+    fn the_override_file_accepts_the_three_new_keys() {
+        let text = format!(
+            r#"{{"queryArtistRelated":["{}"],"browseAll":["{}"],"browsePage":["{}"]}}"#,
+            h(1),
+            h(2),
+            h(3)
+        );
+        let (o, warnings) = parse_overrides(&text);
+        assert!(warnings.is_empty());
+        assert_eq!(o[&Operation::ArtistRelated], vec![h(1)]);
+        assert_eq!(o[&Operation::BrowseAll], vec![h(2)]);
+        assert_eq!(o[&Operation::BrowsePage], vec![h(3)]);
+    }
+
+    /// A store with two candidates for `BrowseAll`: `h(1)` then the built-in one.
+    #[allow(clippy::type_complexity)]
+    fn two_candidates() -> (HashStore, Arc<Mutex<Vec<(String, String)>>>, [String; 2]) {
+        let (s, saved) = store([(Operation::BrowseAll, vec![h(1)])], []);
+        let c = s.candidates(Operation::BrowseAll);
+        assert_eq!(c.len(), 2);
+        let pair = [c[0].clone(), c[1].clone()];
+        (s, saved, pair)
+    }
+
+    /// Run `rotate_reply` over scripted sends and reads; returns the result and send count.
+    fn run_reply(
+        s: &HashStore,
+        sends: Vec<Result<Outcome, InternalError>>,
+        reads: Vec<Reply<u8>>,
+    ) -> (Result<Reply<u8>, RotateError>, usize) {
+        let mut sends = sends.into_iter();
+        let mut reads = reads.into_iter();
+        let mut count = 0;
+        let got = rotate_reply(
+            s,
+            Operation::BrowseAll,
+            |_| {
+                count += 1;
+                sends.next().expect("more sends than scripted")
+            },
+            |_| reads.next().expect("more reads than scripted"),
+        );
+        (got, count)
+    }
+
+    #[test]
+    fn reply_data_marks_working_and_returns() {
+        for outcome in [Outcome::Answer(json!({})), Outcome::Partial(json!({}))] {
+            let (s, saved, c) = two_candidates();
+            let (got, n) = run_reply(&s, vec![Ok(outcome)], vec![Reply::Data(5)]);
+            assert!(matches!(got, Ok(Reply::Data(5))));
+            assert_eq!(n, 1);
+            assert_eq!(*saved.lock(), vec![("browseAll".to_string(), c[0].clone())]);
+        }
+    }
+
+    #[test]
+    fn reply_missing_ends_without_marking() {
+        let (s, saved, _) = two_candidates();
+        let (got, n) = run_reply(
+            &s,
+            vec![Ok(Outcome::Answer(json!({})))],
+            vec![Reply::Missing],
+        );
+        assert!(matches!(got, Ok(Reply::Missing)));
+        assert_eq!(n, 1);
+        assert!(saved.lock().is_empty());
+        assert_eq!(s.candidates(Operation::BrowseAll).len(), 2);
+    }
+
+    #[test]
+    fn reply_unreadable_then_data_marks_only_the_second_working() {
+        let (s, saved, c) = two_candidates();
+        let (got, n) = run_reply(
+            &s,
+            vec![
+                Ok(Outcome::Answer(json!({}))),
+                Ok(Outcome::Answer(json!({}))),
+            ],
+            vec![Reply::Unreadable, Reply::Data(9)],
+        );
+        assert!(matches!(got, Ok(Reply::Data(9))));
+        assert_eq!(n, 2);
+        assert!(!s.is_bad(Operation::BrowseAll, &c[0]));
+        assert_eq!(*saved.lock(), vec![("browseAll".to_string(), c[1].clone())]);
+    }
+
+    #[test]
+    fn reply_unreadable_on_both_marks_nothing() {
+        let (s, saved, c) = two_candidates();
+        let (got, n) = run_reply(
+            &s,
+            vec![Ok(Outcome::Answer(json!({}))), Ok(Outcome::NoResult)],
+            vec![Reply::Unreadable],
+        );
+        assert!(matches!(got, Ok(Reply::Unreadable)));
+        assert_eq!(n, 2);
+        assert!(!s.is_bad(Operation::BrowseAll, &c[0]));
+        assert!(!s.is_bad(Operation::BrowseAll, &c[1]));
+        assert!(saved.lock().is_empty());
+    }
+
+    #[test]
+    fn reply_400_then_data_marks_nothing_bad() {
+        let (s, saved, c) = two_candidates();
+        let (got, n) = run_reply(
+            &s,
+            vec![Ok(Outcome::BadRequest), Ok(Outcome::Answer(json!({})))],
+            vec![Reply::Data(1)],
+        );
+        assert!(matches!(got, Ok(Reply::Data(1))));
+        assert_eq!(n, 2);
+        assert!(!s.is_bad(Operation::BrowseAll, &c[0]));
+        assert_eq!(saved.lock().len(), 1);
+    }
+
+    #[test]
+    fn reply_412_then_data_marks_the_first_bad() {
+        let (s, _, c) = two_candidates();
+        let (got, _) = run_reply(
+            &s,
+            vec![Ok(Outcome::BadHash), Ok(Outcome::Answer(json!({})))],
+            vec![Reply::Data(1)],
+        );
+        assert!(matches!(got, Ok(Reply::Data(1))));
+        assert!(s.is_bad(Operation::BrowseAll, &c[0]));
+        assert!(!s.is_bad(Operation::BrowseAll, &c[1]));
+    }
+
+    #[test]
+    fn reply_transient_ends_after_one_send() {
+        let (s, _, _) = two_candidates();
+        let (got, n) = run_reply(&s, vec![Err(InternalError::Transient("x".into()))], vec![]);
+        assert!(matches!(
+            got,
+            Err(RotateError::Failed(InternalError::Transient(_)))
+        ));
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn reply_all_400_is_rejected_and_all_412_is_retired() {
+        let (s, _, c) = two_candidates();
+        let (got, n) = run_reply(
+            &s,
+            vec![Ok(Outcome::BadRequest), Ok(Outcome::BadRequest)],
+            vec![],
+        );
+        let Err(RotateError::Rejected(suspects)) = got else {
+            panic!("expected Rejected")
+        };
+        assert_eq!(n, 2);
+        assert_eq!(
+            suspects.iter().map(|x| x.hash.clone()).collect::<Vec<_>>(),
+            c.to_vec()
+        );
+        assert!(!s.is_bad(Operation::BrowseAll, &c[0]));
+
+        let (got, _) = run_reply(&s, vec![Ok(Outcome::BadHash), Ok(Outcome::BadHash)], vec![]);
+        assert!(matches!(got, Err(RotateError::Retired)));
+        // Retired up front: nothing is sent.
+        let (got, n) = run_reply(&s, vec![], vec![]);
+        assert!(matches!(got, Err(RotateError::Retired)));
+        assert_eq!(n, 0);
     }
 }

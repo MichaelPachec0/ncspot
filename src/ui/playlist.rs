@@ -652,6 +652,9 @@ mod tests {
         assert!(may_reorder(&owned_by("other", true), Some("me")));
         assert!(!may_reorder(&owned_by("other", false), Some("me")));
         assert!(!may_reorder(&owned_by("me", false), None), "unknown user");
+        // Regression check: an empty owner id is nobody's.
+        assert!(!may_reorder(&owned_by("", false), Some("me")));
+        assert!(!may_reorder(&owned_by("", false), Some("")));
     }
 
     /// A view of playlist "p" owned by `owner`, over a library of user "me" that finished

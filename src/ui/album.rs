@@ -72,7 +72,7 @@ impl ViewExt for AlbumView {
     }
 
     fn title(&self) -> String {
-        format!("{} ({})", self.album.title, self.album.year)
+        album_title(&self.album.title, &self.album.year)
     }
 
     fn title_sub(&self) -> String {
@@ -88,5 +88,25 @@ impl ViewExt for AlbumView {
 
     fn on_command(&mut self, s: &mut Cursive, cmd: &Command) -> Result<CommandResult, String> {
         self.tabs.on_command(s, cmd)
+    }
+}
+
+/// The view title: the year in brackets only when there is one.
+fn album_title(title: &str, year: &str) -> String {
+    if year.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} ({year})")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_has_brackets_only_with_a_year() {
+        assert_eq!(album_title("Album 1", ""), "Album 1");
+        assert_eq!(album_title("Album 1", "1999"), "Album 1 (1999)");
     }
 }

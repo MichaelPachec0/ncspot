@@ -139,6 +139,8 @@ pub struct InternalApiAreas {
     pub search: Option<bool>,
     /// Radio for the "similar" actions.
     pub recommendations: Option<bool>,
+    /// Browse categories and their content.
+    pub browse: Option<bool>,
 }
 
 /// Configuration for the lyrics feature.

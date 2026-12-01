@@ -223,6 +223,22 @@ def radio_left_loading(d):
     return d.get("view") == "radio" and d.get("state") not in (None, "loading")
 
 
+def lazy_state(d, tab_name=None):
+    """The state of a view or tab that loads on first show: the dump's own `state`, or the
+    `state` of the tab named `tab_name` (None when the tab is absent or was never shown)."""
+    if tab_name is None:
+        return d.get("state")
+    for t in d.get("tabs", []):
+        if t.get("name") == tab_name:
+            return t.get("state")
+    return None
+
+
+def left_loading(state):
+    """Whether a lazy state is past `loading`: the fetch ended with a list, nothing or a failure."""
+    return state in ("list", "empty", "failed")
+
+
 def exit_code(results):
     if "FAIL" in results:
         return 1
@@ -505,6 +521,23 @@ class Instance:
                 )
             time.sleep(0.25)
 
+    def wait_lazy(self, timeout, tab_name=None, blocked_on=()):
+        """Poll dumps until the lazy view (or the tab `tab_name`) has left `loading` and
+        everything is settled. Bounded by `timeout` alone: past it, a rate limited client in
+        `blocked_on` is BLOCKED and anything else FAIL, naming the view and its state."""
+        deadline = time.monotonic() + timeout
+        while True:
+            d = self.dump()
+            if left_loading(lazy_state(d, tab_name)) and settled(d):
+                return d
+            if time.monotonic() > deadline:
+                blocked_if_throttled(d, blocked_on)
+                raise Fail(
+                    f"{tab_name or 'view'} not loaded within {timeout:.0f} s (view "
+                    f"{d.get('view')}, state {lazy_state(d, tab_name)})"
+                )
+            time.sleep(0.25)
+
     def load_fully(self, timeout, tab=0):
         d = self.wait_settled(timeout)
         stalls = 0
@@ -728,8 +761,8 @@ def sc_library_delta(inst, args):
 
 
 def sc_library_area_off(inst, args):
-    # Only the client the library's Web calls use: Browse and other startup calls always go
-    # through the shared one, and its rate limit says nothing about the library.
+    # Only the client the library's Web calls use: other startup calls always go through the
+    # shared one, and its rate limit says nothing about the library.
     client = library_client(os.environ)
     inst.send("update")
     d = inst.wait_library(args.settle_timeout, blocked_on=[client])
@@ -1183,9 +1216,96 @@ def sc_radio_area_off(inst, args):
     expect(m["web"] >= 1, "at least one Web API call", m)
 
 
-# Scenarios that run only when named: each launches one login that asks Spotify for radio, so
-# a bare run (with or without --play) leaves them out.
-EXPLICIT_ONLY = {"radio", "radio_area_off"}
+def _browse_list(inst, args, blocked_on):
+    """After the library settles, show the Browse tab and wait for its list. Counts are taken
+    from just before the tab is shown."""
+    d = inst.wait_library(args.settle_timeout * 2, blocked_on=blocked_on)
+    blocked_if_throttled(d, blocked_on)
+    inst.base_dump = d
+    inst.send("harness open library browse")
+    d = inst.wait_lazy(args.settle_timeout * 2, "Browse", blocked_on=blocked_on)
+    blocked_if_throttled(d, blocked_on)
+    return d
+
+
+def _open_first_category(inst, args, blocked_on):
+    """Open the first Browse row and wait for the category view to leave loading. Counts are
+    taken from just before the action."""
+    inst.base_dump = inst.wait_settled(args.settle_timeout)
+    inst.send("open selected")
+    return inst.wait_lazy(args.settle_timeout * 2, None, blocked_on=blocked_on)
+
+
+def sc_browse(inst, args):
+    """The Browse tab lists its categories over the internal API, and the first one (Made For
+    You) lists its playlists: no fallback and no Web call. Opens views only; no playback."""
+    d = _browse_list(inst, args, ["internal"])
+    expect(lazy_state(d, "Browse") == "list", "Browse state list", lazy_state(d, "Browse"))
+    rows = tab(d, "Browse")["rows"]
+    expect(rows >= 60, "at least 60 Browse rows", rows)
+    m = area_delta(inst, d, "browse")
+    expect(m["internal_ok"] == 1, "one Browse call", m)
+    expect(m["fallback"] == 0 and m["web"] == 0, "no fallback and no Web API call", m)
+    print("  ok       browse (list)")
+    d = _open_first_category(inst, args, ["internal"])
+    blocked_if_throttled(d, ["internal"])
+    expect(d["view"] == "category", "the category view", d["view"])
+    expect(d["title"] == "Made For You", "the Made For You title", d["title"])
+    expect(d.get("state") == "list", "category state list", d.get("state"))
+    rows = sum(t["rows"] for t in d["tabs"])
+    expect(rows > 0, "category rows present", rows)
+    m = area_delta(inst, d, "browse")
+    expect(m["internal_ok"] == 1, "one category call", m)
+    expect(m["web"] == 0, "no Web API call", m)
+    print("  ok       browse (category)")
+
+
+def sc_browse_area_off(inst, args):
+    """With the browse area off, Browse lists from the Web API only. The category result is a
+    note: whether the Web API serves it for this app is not verified (Development Mode apps
+    lose some endpoints)."""
+    web = ["shared", "personal"]
+    d = _browse_list(inst, args, web)
+    expect(lazy_state(d, "Browse") == "list", "Browse state list", lazy_state(d, "Browse"))
+    m = area_delta(inst, d, "browse")
+    expect(m["internal_ok"] == 0, "no Browse call on the internal API", m)
+    expect(m["web"] > 0, "Web API calls", m)
+    print("  ok       browse_area_off (list)")
+    d = _open_first_category(inst, args, web)
+    blocked_if_throttled(d, web)
+    expect(d["view"] == "category", "the category view", d["view"])
+    expect(d.get("state") in ("list", "failed"), "category state list or failed", d.get("state"))
+    print(f"  note     category state over the Web API: {d.get('state')}")
+
+
+def sc_related(inst, args):
+    """An artist's Related Artists tab lists artists over the internal API: one metadata call,
+    no Web call. Opens views only."""
+    inst.send(f"harness open spotify:artist:{ARTIST}")
+    d = inst.wait_settled(args.settle_timeout)
+    blocked_if_throttled(d, ["internal"])
+    expect(d["view"] == "artist", "an artist view", d["view"])
+    inst.base_dump = d
+    inst.send("move rightmost")
+    d = inst.wait_lazy(args.settle_timeout * 2, "Related Artists", blocked_on=["internal"])
+    blocked_if_throttled(d, ["internal"])
+    expect(d.get("tab") == "Related Artists", "the Related Artists tab selected", d.get("tab"))
+    expect(
+        lazy_state(d, "Related Artists") == "list",
+        "Related Artists state list",
+        lazy_state(d, "Related Artists"),
+    )
+    rows = tab(d, "Related Artists")["rows"]
+    expect(rows > 0, "rows in the Related Artists tab", rows)
+    m = area_delta(inst, d, "metadata")
+    # Other metadata calls of the artist view may land in the same window: at least one.
+    expect(m["internal_ok"] >= 1, "a metadata call", m)
+    expect(m["fallback"] == 0 and m["web"] == 0, "no fallback and no Web API call", m)
+
+
+# Scenarios that run only when named: each launches one login that asks Spotify for radio,
+# Browse or related artists, so a bare run (with or without --play) leaves them out.
+EXPLICIT_ONLY = {"radio", "radio_area_off", "browse", "browse_area_off", "related"}
 
 
 def default_names(play):
@@ -1225,6 +1345,9 @@ SCENARIOS = {
         sc_radio_area_off,
         False,
     ),
+    "browse": ({}, sc_browse, False),
+    "browse_area_off": ({"internal_api_areas": {"browse": False}}, sc_browse_area_off, False),
+    "related": ({}, sc_related, False),
 }
 
 

@@ -923,7 +923,10 @@ class RadioScenarioTest(unittest.TestCase):
         return self.d(state="tracks", title='Similar to Tracks in "X"', rec=1, **kw)
 
     def test_the_explicit_only_scenarios_are_in_neither_default_list(self):
-        self.assertEqual(drive.EXPLICIT_ONLY, {"radio", "radio_area_off"})
+        self.assertEqual(
+            drive.EXPLICIT_ONLY,
+            {"radio", "radio_area_off", "browse", "browse_area_off", "related"},
+        )
         for play in (False, True):
             names = drive.default_names(play)
             for name in drive.EXPLICIT_ONLY:
@@ -1032,6 +1035,28 @@ class RadioScenarioTest(unittest.TestCase):
         self.assertFalse(drive.radio_left_loading(self.d(view="search", state=None)))
         for state in ("playlist", "tracks", "empty"):
             self.assertTrue(drive.radio_left_loading(self.d(state=state)))
+
+    def test_lazy_state_reads_the_dump_or_the_named_tab(self):
+        d = {"state": "list", "tabs": [{"name": "A", "state": "loading"}, {"name": "B"}]}
+        self.assertEqual(drive.lazy_state(d), "list")
+        self.assertEqual(drive.lazy_state(d, "A"), "loading")
+        self.assertIsNone(drive.lazy_state(d, "B"))
+        self.assertIsNone(drive.lazy_state(d, "C"))
+        self.assertIsNone(drive.lazy_state({"tabs": []}))
+
+    def test_left_loading_is_true_for_list_empty_and_failed(self):
+        for state in ("list", "empty", "failed"):
+            self.assertTrue(drive.left_loading(state))
+        for state in ("loading", None, "tracks"):
+            self.assertFalse(drive.left_loading(state))
+
+    def test_the_new_scenarios_are_explicit_only(self):
+        for name in ("browse", "browse_area_off", "related"):
+            self.assertIn(name, drive.SCENARIOS)
+            self.assertIn(name, drive.EXPLICIT_ONLY)
+        self.assertEqual(
+            drive.SCENARIOS["browse_area_off"][0], {"internal_api_areas": {"browse": False}}
+        )
 
     def test_wait_radio_returns_past_loading_and_ends_at_its_timeout(self):
         loading = dict(self.d(state="loading"), in_flight=0, pending_writes=0, quiet_ms=900)

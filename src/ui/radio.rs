@@ -432,6 +432,7 @@ mod tests {
                 playable: 2,
                 max: None,
                 busy: false,
+                state: None,
             }],
         };
         let state = radio_state(Some(inner.clone()), "tracks");

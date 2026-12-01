@@ -136,6 +136,8 @@ pub struct Library {
     syncing: Arc<AtomicBool>,
     /// Set while an automatic resume of an incomplete sync is scheduled.
     resume_pending: Arc<AtomicBool>,
+    /// Browse reload requests so far; the Browse tab reloads when it sees a new value.
+    browse_reloads: Arc<AtomicU64>,
     /// Automatic resumes since the last complete sync.
     resume_count: Arc<AtomicU32>,
     pub user_id: Option<String>,
@@ -209,6 +211,7 @@ impl Library {
             filled: Arc::default(),
             syncing: Arc::new(AtomicBool::new(false)),
             resume_pending: Arc::new(AtomicBool::new(false)),
+            browse_reloads: Arc::new(AtomicU64::new(0)),
             resume_count: Arc::new(AtomicU32::new(0)),
             user_id: None,
             display_name: None,
@@ -244,6 +247,7 @@ impl Library {
             filled: Arc::default(),
             syncing: Arc::new(AtomicBool::new(false)),
             resume_pending: Arc::new(AtomicBool::new(false)),
+            browse_reloads: Arc::new(AtomicU64::new(0)),
             resume_count: Arc::new(AtomicU32::new(0)),
             user_id,
             display_name,
@@ -857,8 +861,12 @@ impl Library {
     /// Update the local library and its cache on disk; with `force_full` every set is
     /// downloaded again instead of synced from its changes. Does nothing if a sync is already
     /// running. If the sync is left incomplete by a rate limit, a resume (not forced) is
-    /// scheduled for when the limit has passed.
+    /// scheduled for when the limit has passed. With `force_full` the Browse tab is also asked
+    /// to reload, even while a sync runs.
     pub fn update_library(&self, force_full: bool) {
+        if force_full {
+            self.request_browse_reload();
+        }
         if let Some(guard) = self.start_sync() {
             self.run_update(force_full, guard);
         }
@@ -2977,11 +2985,23 @@ impl Library {
     }
 
     /// Check whether `playlist` is in the library but not created by the library's owner.
+    /// A row without an owner id (Browse) is decided by the stored playlist of the same id.
     pub fn is_followed_playlist(&self, playlist: &Playlist) -> bool {
-        self.user_id
-            .as_ref()
-            .map(|id| id != &playlist.owner_id)
-            .unwrap_or(false)
+        let Some(user) = self.user_id.as_ref() else {
+            return false;
+        };
+        if playlist.owner_id.is_empty() {
+            let stored = self
+                .playlists
+                .read()
+                .iter()
+                .find(|p| p.id == playlist.id)
+                .map(|p| p.owner_id.clone());
+            if let Some(owner) = stored {
+                return user != &owner;
+            }
+        }
+        user != &playlist.owner_id
     }
 
     /// Add `playlist` to the user's library by following it as the logged in user: the
@@ -3077,6 +3097,17 @@ impl Library {
     pub fn trigger_redraw(&self) {
         self.ev.trigger();
     }
+
+    /// Browse reload requests so far.
+    pub fn browse_reloads(&self) -> u64 {
+        self.browse_reloads.load(Ordering::Acquire)
+    }
+
+    /// Ask the Browse tab to reload; it acts on its next layout.
+    pub fn request_browse_reload(&self) {
+        self.browse_reloads.fetch_add(1, Ordering::AcqRel);
+        self.trigger_redraw();
+    }
 }
 
 /// Whether the store already holds `remote` at the same snapshot with its tracks loaded, so
@@ -3087,9 +3118,10 @@ fn is_current(store: &[Playlist], remote: &Playlist) -> bool {
         .any(|p| p.id == remote.id && p.snapshot_id == remote.snapshot_id && p.tracks.is_some())
 }
 
-/// Whether `owner_id` is the logged-in user; an unknown user owns nothing.
+/// Whether `owner_id` is the logged-in user; an unknown user owns nothing, and neither does an
+/// empty owner id (a Browse row carries none).
 pub(crate) fn is_owned(owner_id: &str, user_id: Option<&str>) -> bool {
-    Some(owner_id) == user_id
+    !owner_id.is_empty() && Some(owner_id) == user_id
 }
 
 /// The snapshot a listed playlist is compared and stored with. Owned playlists use the free
@@ -3137,6 +3169,12 @@ fn merge_listed(
         local.name = remote.name.clone();
         local.num_tracks = remote.num_tracks;
         local.tracks_unknown = remote.tracks_unknown;
+        if local.owner_id.is_empty() && !remote.owner_id.is_empty() {
+            local.owner_id = remote.owner_id.clone();
+        }
+        if local.owner_name.is_none() && remote.owner_name.is_some() {
+            local.owner_name = remote.owner_name.clone();
+        }
     };
     let mut items_complete = true;
     for remote in listed {
@@ -3952,6 +3990,52 @@ mod test {
         assert!(is_owned("me", Some("me")));
         assert!(!is_owned("spotify", Some("me")));
         assert!(!is_owned("me", None));
+    }
+
+    #[test]
+    fn an_empty_owner_id_is_never_owned() {
+        assert!(!is_owned("", Some("")));
+        // Regression check: passes before the change too.
+        assert!(!is_owned("", Some("me")));
+    }
+
+    #[test]
+    fn an_ownerless_row_follows_the_stored_playlists_owner() {
+        let mut library = test_library();
+        Arc::get_mut(&mut library).unwrap().user_id = Some("me".into());
+        library.playlists.write().push(Playlist {
+            owner_id: "me".into(),
+            ..playlist("p1")
+        });
+        assert!(!library.is_followed_playlist(&playlist("p1")));
+        // Regression check: not stored, so decided as before.
+        assert!(library.is_followed_playlist(&playlist("p2")));
+    }
+
+    #[test]
+    fn refresh_fills_an_empty_owner_and_name_only() {
+        let mut store = vec![Playlist {
+            tracks: Some(vec![]),
+            owner_name: Some("Spotify".into()),
+            ..listed("a", "1")
+        }];
+        let remote = Playlist {
+            owner_id: "o".into(),
+            owner_name: None,
+            ..listed("a", "1")
+        };
+        assert!(merge_listed(&mut store, &[remote], false, |_| None));
+        assert_eq!(store[0].owner_id, "o");
+        assert_eq!(store[0].owner_name.as_deref(), Some("Spotify"));
+
+        let remote = Playlist {
+            owner_id: "x".into(),
+            owner_name: Some("Other".into()),
+            ..listed("a", "1")
+        };
+        assert!(merge_listed(&mut store, &[remote], false, |_| None));
+        assert_eq!(store[0].owner_id, "o", "non-empty local owner kept");
+        assert_eq!(store[0].owner_name.as_deref(), Some("Spotify"));
     }
 
     #[test]
@@ -5059,6 +5143,28 @@ mod test {
         library.update_library(true);
 
         assert!(*library.is_done.read());
+        assert!(library.syncing.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_browse_reload_request_adds_one() {
+        let library = test_library();
+        assert_eq!(library.browse_reloads(), 0);
+        library.request_browse_reload();
+        assert_eq!(library.browse_reloads(), 1);
+        library.request_browse_reload();
+        assert_eq!(library.browse_reloads(), 2);
+    }
+
+    #[test]
+    fn a_full_update_requests_a_browse_reload_even_while_a_sync_runs() {
+        let library = test_library();
+        library.syncing.store(true, Ordering::SeqCst);
+        *library.is_done.write() = true;
+
+        library.update_library(true);
+
+        assert_eq!(library.browse_reloads(), 1);
         assert!(library.syncing.load(Ordering::SeqCst));
     }
 
