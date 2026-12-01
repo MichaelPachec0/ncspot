@@ -195,10 +195,7 @@ fn playlist_row(data: &Value) -> Option<Playlist> {
         id: id.to_string(),
         name: name.to_string(),
         owner_id: String::new(),
-        owner_name: data
-            .pointer("/ownerV2/data/name")
-            .and_then(Value::as_str)
-            .map(String::from),
+        owner_name: text_at(data, "/ownerV2/data/name").map(String::from),
         snapshot_id: String::new(),
         num_tracks: 0,
         tracks: None,
@@ -240,19 +237,34 @@ fn album_row(data: &Value) -> Option<Album> {
     })
 }
 
-/// A shelf row: playlists and albums only; every other kind (also `NotFound`) is `None`.
+/// What became of one item of a category page.
 #[cfg_attr(not(test), allow(dead_code))]
-fn shelf_item(item: &Value) -> Option<ShelfItem> {
-    let data = item.pointer("/content/data")?;
-    match data.get("__typename")?.as_str()? {
-        "Playlist" => playlist_row(data).map(ShelfItem::Playlist),
-        "Album" => album_row(data).map(ShelfItem::Album),
-        _ => None,
-    }
+enum Read {
+    /// A playlist or album row.
+    Kept(Box<ShelfItem>),
+    /// Another kind (show, episode, audiobook, sub-page card, xlink, `NotFound`, ...):
+    /// left out quietly.
+    Dropped,
+    /// A playlist or album whose row cannot be built, or an item without a readable kind.
+    Skipped,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn shelf_item(item: &Value) -> Read {
+    let Some(data) = item.pointer("/content/data") else {
+        return Read::Skipped;
+    };
+    let row = match data.get("__typename").and_then(Value::as_str) {
+        Some("Playlist") => playlist_row(data).map(ShelfItem::Playlist),
+        Some("Album") => album_row(data).map(ShelfItem::Album),
+        Some(_) => return Read::Dropped,
+        None => None,
+    };
+    row.map_or(Read::Skipped, |row| Read::Kept(Box::new(row)))
 }
 
 /// One category page from `/data/browse`. `offset` is the page offset asked; `next_offset` is
-/// Some only for a number above it.
+/// Some only for a number above it. Sections without a playlist or album row are left out.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn read_page(root: &Value, offset: usize) -> Reply<Page> {
     match head(root, "BrowseSectionContainer") {
@@ -263,17 +275,29 @@ pub fn read_page(root: &Value, offset: usize) -> Reply<Page> {
     let Some(sections) = read_sections(root) else {
         return Reply::Unreadable;
     };
-    let mut seen = 0;
+    let mut skipped = false;
     let mut shelves = Vec::with_capacity(sections.len());
     for (section, items) in sections {
-        seen += items.len();
+        let mut rows = Vec::new();
+        for item in items {
+            match shelf_item(item) {
+                Read::Kept(row) => rows.push(*row),
+                Read::Dropped => {}
+                Read::Skipped => skipped = true,
+            }
+        }
+        if rows.is_empty() {
+            continue;
+        }
         let title = text_at(section, "/data/title/transformedLabel").unwrap_or(OTHER_LABEL);
         shelves.push(Shelf {
             title: title.to_string(),
-            items: items.iter().filter_map(shelf_item).collect(),
+            items: rows,
         });
     }
-    if seen > 0 && shelves.iter().all(|shelf| shelf.items.is_empty()) {
+    // Only playlists and albums that cannot be built (or items of no readable kind) make
+    // the page unreadable; a page of other kinds alone is empty data.
+    if skipped && shelves.is_empty() {
         return Reply::Unreadable;
     }
     let next_offset = root
@@ -298,8 +322,8 @@ fn item_uri(item: &ShelfItem) -> String {
     }
 }
 
-/// Shelves of all pages in order: DJ playlist dropped, an item whose uri an earlier shelf
-/// took dropped, a shelf left empty dropped.
+/// Shelves of all pages in order: DJ playlist dropped, an item whose uri was taken earlier
+/// (by an earlier shelf or earlier in the same shelf) dropped, a shelf left empty dropped.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn merge_pages(pages: Vec<Page>) -> Vec<Shelf> {
     let dj = format!("spotify:playlist:{DJ_PLAYLIST}");
@@ -474,7 +498,7 @@ mod tests {
         }
     }
 
-    fn playlist_row(id: &str) -> ShelfItem {
+    fn playlist_shelf_item(id: &str) -> ShelfItem {
         let root = browse(
             json!([section(
                 "S",
@@ -932,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn page_where_every_item_was_skipped_is_unreadable() {
+    fn page_of_only_shows_and_not_found_items_is_empty_data() {
         let root = browse(
             json!([section(
                 "S",
@@ -941,7 +965,81 @@ mod tests {
             )]),
             Value::Null,
         );
+        assert!(page_of(&root, 0).shelves.is_empty());
+    }
+
+    #[test]
+    fn page_of_only_shows_is_empty_data() {
+        let root = browse(
+            json!([
+                section("S", Some("Shelf A"), json!([show_item(&id('c'))])),
+                section("S", Some("Shelf B"), json!([show_item(&id('d'))]))
+            ]),
+            Value::Null,
+        );
+        assert!(page_of(&root, 0).shelves.is_empty());
+    }
+
+    #[test]
+    fn page_of_only_sub_page_cards_is_empty_data() {
+        let root = browse(
+            json!([section(
+                "BrowseGridSectionData",
+                Some("Shelf A"),
+                json!([
+                    card(&id('a'), "Category 1"),
+                    card(&id('b'), "Category 2"),
+                    xlink(&id('x'))
+                ])
+            )]),
+            Value::Null,
+        );
+        assert!(page_of(&root, 0).shelves.is_empty());
+    }
+
+    #[test]
+    fn page_where_a_playlist_fails_to_build_and_the_rest_is_shows_is_unreadable() {
+        let mut broken = playlist_item(&id('a'), "Playlist 1");
+        broken["content"]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("uri");
+        let root = browse(
+            json!([section(
+                "S",
+                Some("Shelf A"),
+                json!([broken, show_item(&id('c'))])
+            )]),
+            Value::Null,
+        );
         assert!(matches!(read_page(&root, 0), Reply::Unreadable));
+    }
+
+    #[test]
+    fn page_item_without_a_readable_kind_is_unreadable_when_nothing_was_kept() {
+        let root = browse(
+            json!([section(
+                "S",
+                Some("Shelf A"),
+                json!([{"uri": "spotify:x:y"}, show_item(&id('c'))])
+            )]),
+            Value::Null,
+        );
+        assert!(matches!(read_page(&root, 0), Reply::Unreadable));
+    }
+
+    #[test]
+    fn page_playlist_with_empty_owner_name_has_none() {
+        let mut item = playlist_item(&id('a'), "Playlist 1");
+        item["content"]["data"]["ownerV2"]["data"]["name"] = json!("");
+        let root = browse(
+            json!([section("S", Some("Shelf A"), json!([item]))]),
+            Value::Null,
+        );
+        let ShelfItem::Playlist(p) = &page_of(&root, 0).shelves[0].items[0] else {
+            panic!("not a playlist");
+        };
+        assert!(p.owner_name.is_none());
     }
 
     #[test]
@@ -1021,7 +1119,10 @@ mod tests {
         let pages = vec![Page {
             shelves: vec![shelf(
                 "Shelf A",
-                vec![playlist_row(DJ_PLAYLIST), playlist_row(&id('a'))],
+                vec![
+                    playlist_shelf_item(DJ_PLAYLIST),
+                    playlist_shelf_item(&id('a')),
+                ],
             )],
             next_offset: None,
         }];
@@ -1037,9 +1138,9 @@ mod tests {
                 shelves: vec![
                     shelf(
                         "Shelf A",
-                        vec![playlist_row(&id('a')), playlist_row(&id('b'))],
+                        vec![playlist_shelf_item(&id('a')), playlist_shelf_item(&id('b'))],
                     ),
-                    shelf("Shelf B", vec![playlist_row(&id('c'))]),
+                    shelf("Shelf B", vec![playlist_shelf_item(&id('c'))]),
                 ],
                 next_offset: Some(10),
             },
@@ -1047,14 +1148,14 @@ mod tests {
                 shelves: vec![
                     shelf(
                         "Shelf C",
-                        vec![playlist_row(&id('b')), playlist_row(&id('d'))],
+                        vec![playlist_shelf_item(&id('b')), playlist_shelf_item(&id('d'))],
                     ),
                     shelf(
                         "Shelf D",
-                        vec![playlist_row(&id('a')), playlist_row(&id('c'))],
+                        vec![playlist_shelf_item(&id('a')), playlist_shelf_item(&id('c'))],
                     ),
-                    shelf("Shelf E", vec![playlist_row(DJ_PLAYLIST)]),
-                    shelf("Shelf F", vec![playlist_row(&id('e'))]),
+                    shelf("Shelf E", vec![playlist_shelf_item(DJ_PLAYLIST)]),
+                    shelf("Shelf F", vec![playlist_shelf_item(&id('e'))]),
                 ],
                 next_offset: None,
             },
@@ -1078,6 +1179,24 @@ mod tests {
     }
 
     #[test]
+    fn merge_drops_a_repeat_inside_one_shelf() {
+        let pages = vec![Page {
+            shelves: vec![shelf(
+                "Shelf A",
+                vec![
+                    playlist_shelf_item(&id('a')),
+                    playlist_shelf_item(&id('b')),
+                    playlist_shelf_item(&id('a')),
+                ],
+            )],
+            next_offset: None,
+        }];
+        let merged = merge_pages(pages);
+        let ids: Vec<_> = merged[0].items.iter().map(item_id).collect();
+        assert_eq!(ids, [id('a'), id('b')]);
+    }
+
+    #[test]
     fn merge_keeps_an_album_and_a_playlist_with_the_same_id() {
         let album = ShelfItem::Album(Album {
             id: Some(id('a')),
@@ -1092,7 +1211,7 @@ mod tests {
             total_tracks: None,
         });
         let pages = vec![Page {
-            shelves: vec![shelf("Shelf A", vec![playlist_row(&id('a')), album])],
+            shelves: vec![shelf("Shelf A", vec![playlist_shelf_item(&id('a')), album])],
             next_offset: None,
         }];
         assert_eq!(merge_pages(pages)[0].items.len(), 2);
