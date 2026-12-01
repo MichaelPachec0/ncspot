@@ -1,4 +1,5 @@
 use crate::library::Library;
+use crate::rate_limit::NoWaits;
 use crate::traits::ListItem;
 use crate::utils::OnDrop;
 use log::debug;
@@ -65,14 +66,22 @@ impl<I: ListItem + Clone> ApiResult<I> {
         (self.offset() + self.limit) >= self.total
     }
 
+    /// Page `pagination` through this result. Once a page fails no more pages are offered or
+    /// asked for: scrolling to the end does not send the failed request again.
     pub fn apply_pagination(self, pagination: &Pagination<I>) {
         let total = self.total as usize;
         let fetched_items = self.items.read().len();
+        let position = pagination.position();
         pagination.set(
             fetched_items,
             total,
             Box::new(move |_| {
-                self.next();
+                if !self.failed() {
+                    self.next();
+                }
+                if self.failed() {
+                    position.set(None, total);
+                }
             }),
         )
     }
@@ -255,6 +264,9 @@ impl<I: ListItem + Clone> Pagination<I> {
         });
         std::thread::spawn(move || {
             let _guard = guard;
+            // Later pages of a Web list are sent once and never wait out a rate limit.
+            let _no_waits = NoWaits::enter();
+            // Later pages of a Web list are sent once and never wait out a rate limit.
             let cb = pagination.callback.read();
             if let Some(ref cb) = *cb {
                 debug!("calling paginator!");
@@ -414,6 +426,49 @@ mod test {
         release.send(()).unwrap();
         wait_not_busy(&pagination);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_page_stops_further_page_calls() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let fetch: Arc<FetchPageFn<Playlist>> = Arc::new(move |offset| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (offset == 0).then(|| ApiPage {
+                offset,
+                total: 3,
+                items: vec![item("0")],
+            })
+        });
+        let result = ApiResult::new(1, fetch);
+        let content = result.items.clone();
+        let pagination: Pagination<Playlist> = Pagination::default();
+        result.apply_pagination(&pagination);
+        assert!(pagination.can_load_more());
+        let library = test_library();
+        pagination.call(&content, library.clone());
+        wait_not_busy(&pagination);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!pagination.can_load_more());
+        pagination.call(&content, library);
+        wait_not_busy(&pagination);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_paginator_thread_does_not_wait_for_rate_limits() {
+        let pagination: Pagination<Playlist> = Pagination::default();
+        let may_wait = Arc::new(parking_lot::Mutex::new(None));
+        let seen = may_wait.clone();
+        pagination.set(
+            0,
+            3,
+            Box::new(move |_| *seen.lock() = Some(crate::rate_limit::may_wait())),
+        );
+        let content = Arc::new(RwLock::new(vec![item("a")]));
+        pagination.call(&content, test_library());
+        wait_not_busy(&pagination);
+        assert_eq!(*may_wait.lock(), Some(false));
     }
 
     #[test]
