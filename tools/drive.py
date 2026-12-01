@@ -1232,7 +1232,7 @@ def _open_first_category(inst, args, blocked_on):
     """Open the first Browse row and wait for the category view to leave loading. Counts are
     taken from just before the action."""
     inst.base_dump = inst.wait_settled(args.settle_timeout)
-    inst.send("open")
+    inst.send("open selected")
     return inst.wait_lazy(args.settle_timeout * 2, None, blocked_on=blocked_on)
 
 
