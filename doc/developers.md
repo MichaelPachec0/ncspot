@@ -66,8 +66,9 @@ The feature adds these commands, also usable from the ncspot command line:
   the other areas (`metadata`, `playlists`, `search`, `recommendations`, `browse`) have the same
   fields. A tab that loads on first show (Browse, Related Artists) has an optional `state` in its
   `tabs` entry: `loading`, `list`, `empty` or `failed`, absent for other tabs and for a tab never
-  shown; such a tab is `busy` only while its fetch runs. The category view reports view
-  `category`, the category name as `title` and the top-level `state` with the same values.
+  shown; such a tab is `busy` while its fetch runs or its list is paging. The category view
+  reports view `category`, the category name as `title` and the top-level `state` with the same
+  values.
   `internal_ok` counts each page request and each metadata batch, not each sync.
 
 Each scenario runs ncspot in its own tmux server (`nix shell nixpkgs#tmux` is used when tmux is
