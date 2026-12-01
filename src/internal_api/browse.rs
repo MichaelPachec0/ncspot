@@ -168,6 +168,9 @@ pub fn read_categories(root: &Value) -> Reply<Vec<Category>> {
     if let Some(at) = categories.iter().position(|c| c.id == MADE_FOR_YOU) {
         let made_for_you = categories.remove(at);
         categories.insert(0, made_for_you);
+    } else {
+        // Logged so that a changed Made For You id is noticed.
+        log::debug!("browse: no Made For You category ({MADE_FOR_YOU}) in the category list");
     }
     Reply::Data(categories)
 }
