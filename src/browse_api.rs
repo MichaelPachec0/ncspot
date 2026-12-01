@@ -121,7 +121,6 @@ enum Effect {
 }
 
 /// The categories of the Browse tab: from the internal API, or the Web API's pages.
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum Categories {
     Internal(Vec<Category>),
     Web(ApiResult<Category>),

@@ -91,9 +91,14 @@ impl LibraryView {
         }
     }
 
-    /// Sync the visible tab's part of the library; a status note when nothing was started.
+    /// Sync the visible tab's part of the library, or ask Browse to reload; a status note when
+    /// nothing was started.
     fn update_tab(&self) -> Option<String> {
         let update = match self.added.get(self.tabs.selected()) {
+            Some(LibraryTab::Browse) => {
+                self.library.request_browse_reload();
+                return None;
+            }
             Some(tab) => self.library.update_tab(tab),
             None => TabUpdate::NoSet,
         };
@@ -140,5 +145,37 @@ impl ViewExt for LibraryView {
             return Ok(CommandResult::Consumed(self.update_tab()));
         }
         self.tabs.on_command(s, cmd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::events::EventManager;
+    use crate::spotify::Spotify;
+
+    /// A library view with every tab; nothing is laid out, so nothing is fetched.
+    fn library_view() -> (LibraryView, Arc<Library>) {
+        let cfg = Config::new_for_test();
+        let ev = EventManager::new_for_test();
+        let spotify = Spotify::new_for_test(cfg.clone(), ev.clone());
+        let library = Library::new_for_test(ev, spotify.clone(), cfg.clone());
+        let queue = Arc::new(Queue::new(spotify, cfg, library.clone()));
+        (LibraryView::new(queue, library.clone()), library)
+    }
+
+    #[test]
+    fn update_tab_on_browse_requests_a_browse_reload() {
+        let (mut view, library) = library_view();
+        let browse = view
+            .added
+            .iter()
+            .position(|tab| *tab == LibraryTab::Browse)
+            .expect("a Browse tab");
+        view.tabs.set_selected(browse);
+
+        assert_eq!(view.update_tab(), None);
+        assert_eq!(library.browse_reloads(), 1);
     }
 }

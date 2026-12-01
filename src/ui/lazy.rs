@@ -94,7 +94,7 @@ impl<T: Send + 'static> LazyView<T> {
     }
 
     /// Harness view name; default `lazy`.
-    #[cfg_attr(not(feature = "harness"), allow(dead_code))]
+    #[cfg_attr(not(all(test, feature = "harness")), allow(dead_code))]
     pub fn with_view_name(mut self, name: &'static str) -> Self {
         self.view_name = name;
         self
@@ -102,7 +102,7 @@ impl<T: Send + 'static> LazyView<T> {
 
     /// Replace the thread start, so a test can count or fail it.
     #[cfg(test)]
-    fn with_spawn(
+    pub(crate) fn with_spawn(
         mut self,
         spawn: impl Fn(Thread) -> std::io::Result<()> + Send + Sync + 'static,
     ) -> Self {

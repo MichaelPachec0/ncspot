@@ -1988,7 +1988,6 @@ impl WebApi {
 
     /// The Browse categories: from the internal API, or the Web API's category pages when
     /// the internal path is not used for this call. `None` when it failed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn browse_categories(&self) -> Option<Categories> {
         match browse_api::categories_with(self) {
             Internal::Data(categories) => Some(Categories::Internal(categories)),
