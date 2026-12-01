@@ -14,9 +14,9 @@ pub const URL: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 /// What one query came back as.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    /// `data.searchV2`, an object.
+    /// The object at the operation's root (`data.searchV2` for a search).
     Answer(serde_json::Value),
-    /// `data.searchV2`, an object, next to a non-empty top-level `errors` array: a GraphQL
+    /// The object at the operation's root, next to a non-empty top-level `errors` array: a GraphQL
     /// partial answer (a server-side failure in some fields). Never a hash failure.
     Partial(serde_json::Value),
     /// HTTP 412: Spotify does not know this hash.
@@ -24,7 +24,7 @@ pub enum Outcome {
     /// HTTP 400: the operation name and the hash do not go together, or Spotify rejects
     /// the request itself. The hash is bad only if another hash answers the same request.
     BadRequest,
-    /// HTTP 2xx without a `data.searchV2` object: the request was refused (bad input,
+    /// HTTP 2xx without an object at the operation's root: the request was refused (bad input,
     /// a server-side failure). Not a hash failure, and not worth sending again.
     NoResult,
 }
@@ -43,6 +43,34 @@ pub fn search_variables(term: &str, offset: usize, limit: usize) -> Value {
     })
 }
 
+/// Variables of `queryArtistRelated`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn related_variables(artist_id: &str) -> Value {
+    json!({ "uri": format!("spotify:artist:{artist_id}") })
+}
+
+/// Variables of `browseAll`: the first ten pages of categories, up to 99 sections each.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn browse_all_variables() -> Value {
+    json!({
+        "pagePagination": { "offset": 0, "limit": 10 },
+        "sectionPagination": { "offset": 0, "limit": 99 },
+        "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+    })
+}
+
+/// Variables of `browsePage`: one page of the category page `page_id`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn browse_page_variables(page_id: &str, offset: usize) -> Value {
+    json!({
+        "uri": format!("spotify:page:{page_id}"),
+        "pagePagination": { "offset": offset, "limit": 10 },
+        "sectionPagination": { "offset": 0, "limit": 20 },
+        "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+        "includeEpisodeContentRatingsV2": false,
+    })
+}
+
 pub fn request_body(operation: &str, hash: &str, variables: &Value) -> String {
     json!({
         "variables": variables,
@@ -52,9 +80,10 @@ pub fn request_body(operation: &str, hash: &str, variables: &Value) -> String {
     .to_string()
 }
 
-/// Pure: the outcome for an HTTP status and body. Error texts are fixed strings, never body
+/// Pure: the outcome for an HTTP status and body; `root` is the JSON pointer of the reply
+/// object (`Operation::root`). Error texts are fixed strings, never body
 /// text, since the body may echo the search term.
-pub fn outcome_of(status: u16, body: &[u8]) -> Result<Outcome, InternalError> {
+pub fn outcome_of(status: u16, body: &[u8], root: &str) -> Result<Outcome, InternalError> {
     match status {
         412 => Ok(Outcome::BadHash),
         400 => Ok(Outcome::BadRequest),
@@ -66,7 +95,7 @@ pub fn outcome_of(status: u16, body: &[u8]) -> Result<Outcome, InternalError> {
                 .get("errors")
                 .and_then(Value::as_array)
                 .is_some_and(|errors| !errors.is_empty());
-            Ok(match v.pointer_mut("/data/searchV2").map(Value::take) {
+            Ok(match v.pointer_mut(root).map(Value::take) {
                 Some(found) if found.is_object() && partial => Outcome::Partial(found),
                 Some(found) if found.is_object() => Outcome::Answer(found),
                 _ => Outcome::NoResult,
@@ -100,6 +129,7 @@ fn network() -> InternalError {
 pub async fn query(
     session: Session,
     operation: &'static str,
+    root: &'static str,
     hash: String,
     variables: Value,
 ) -> Result<Outcome, InternalError> {
@@ -150,33 +180,35 @@ pub async fn query(
         .await
         .map_err(|_| network())?
         .to_bytes();
-    outcome_of(status, &body)
+    outcome_of(status, &body, root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SEARCH: &str = "/data/searchV2";
+
     #[test]
     fn bad_hash_statuses() {
-        assert_eq!(outcome_of(412, b""), Ok(Outcome::BadHash));
-        assert_eq!(outcome_of(400, b""), Ok(Outcome::BadRequest));
+        assert_eq!(outcome_of(412, b"", SEARCH), Ok(Outcome::BadHash));
+        assert_eq!(outcome_of(400, b"", SEARCH), Ok(Outcome::BadRequest));
     }
 
     #[test]
     fn a_request_timeout_is_transient_unlike_other_4xx() {
         assert!(matches!(
-            outcome_of(408, b""),
+            outcome_of(408, b"", SEARCH),
             Err(InternalError::Transient(_))
         ));
-        assert_eq!(outcome_of(404, b""), Err(InternalError::NotFound));
-        assert_eq!(outcome_of(409, b""), Err(InternalError::NotFound));
+        assert_eq!(outcome_of(404, b"", SEARCH), Err(InternalError::NotFound));
+        assert_eq!(outcome_of(409, b"", SEARCH), Err(InternalError::NotFound));
     }
 
     #[test]
     fn an_answer_is_the_search_object() {
         let body = br#"{"data":{"searchV2":{"tracksV2":{"items":[]}}}}"#;
-        let Ok(Outcome::Answer(v)) = outcome_of(200, body) else {
+        let Ok(Outcome::Answer(v)) = outcome_of(200, body, SEARCH) else {
             panic!()
         };
         assert!(v["tracksV2"]["items"].is_array());
@@ -186,13 +218,16 @@ mod tests {
     fn an_answer_with_errors_is_partial() {
         let body =
             br#"{"data":{"searchV2":{"tracksV2":null}},"errors":[{"message":"SECRETTERM"}]}"#;
-        let Ok(Outcome::Partial(v)) = outcome_of(200, body) else {
+        let Ok(Outcome::Partial(v)) = outcome_of(200, body, SEARCH) else {
             panic!()
         };
         assert!(v["tracksV2"].is_null());
         // An empty `errors` array is a plain answer.
         let body = br#"{"data":{"searchV2":{}},"errors":[]}"#;
-        assert!(matches!(outcome_of(200, body), Ok(Outcome::Answer(_))));
+        assert!(matches!(
+            outcome_of(200, body, SEARCH),
+            Ok(Outcome::Answer(_))
+        ));
     }
 
     #[test]
@@ -202,23 +237,26 @@ mod tests {
             br#"{"data":{"searchV2":null}}"#,
             b"not json",
         ] {
-            assert_eq!(outcome_of(200, body), Ok(Outcome::NoResult));
+            assert_eq!(outcome_of(200, body, SEARCH), Ok(Outcome::NoResult));
         }
     }
 
     #[test]
     fn other_statuses() {
-        assert_eq!(outcome_of(429, b""), Err(InternalError::RateLimited));
-        assert_eq!(outcome_of(401, b""), Err(InternalError::Denied));
-        assert_eq!(outcome_of(403, b""), Err(InternalError::Denied));
+        assert_eq!(
+            outcome_of(429, b"", SEARCH),
+            Err(InternalError::RateLimited)
+        );
+        assert_eq!(outcome_of(401, b"", SEARCH), Err(InternalError::Denied));
+        assert_eq!(outcome_of(403, b"", SEARCH), Err(InternalError::Denied));
         for status in [404, 405, 413] {
             assert_eq!(
-                outcome_of(status, b"SECRETTERM"),
+                outcome_of(status, b"SECRETTERM", SEARCH),
                 Err(InternalError::NotFound)
             );
         }
         for status in [500, 503] {
-            let err = outcome_of(status, b"SECRETTERM").unwrap_err();
+            let err = outcome_of(status, b"SECRETTERM", SEARCH).unwrap_err();
             assert_eq!(
                 err,
                 InternalError::Transient(format!("pathfinder: http {status}"))
@@ -259,5 +297,51 @@ mod tests {
         assert_eq!(body["operationName"], "searchDesktop");
         assert_eq!(body["extensions"]["persistedQuery"]["sha256Hash"], "ab");
         assert_eq!(body["extensions"]["persistedQuery"]["version"], 1);
+    }
+
+    #[test]
+    fn the_root_picks_the_object_to_read() {
+        let body = br#"{"data":{"browse":{"__typename":"BrowseSectionContainer"}}}"#;
+        let Ok(Outcome::Answer(v)) = outcome_of(200, body, "/data/browse") else {
+            panic!()
+        };
+        assert_eq!(v["__typename"], "BrowseSectionContainer");
+        assert_eq!(outcome_of(200, body, SEARCH), Ok(Outcome::NoResult));
+        // Statuses do not depend on the root.
+        assert_eq!(outcome_of(412, b"", "/data/browse"), Ok(Outcome::BadHash));
+    }
+
+    #[test]
+    fn related_variables_are_the_artist_uri() {
+        assert_eq!(
+            related_variables("0TnOYISbd1XYRBk9myaseg"),
+            json!({"uri": "spotify:artist:0TnOYISbd1XYRBk9myaseg"})
+        );
+    }
+
+    #[test]
+    fn browse_all_variables_are_the_spec_json() {
+        assert_eq!(
+            browse_all_variables(),
+            json!({
+                "pagePagination": {"offset": 0, "limit": 10},
+                "sectionPagination": {"offset": 0, "limit": 99},
+                "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            })
+        );
+    }
+
+    #[test]
+    fn browse_page_variables_are_the_spec_json() {
+        assert_eq!(
+            browse_page_variables("0JQ5DAt0tbjZptfcdMSKl3", 10),
+            json!({
+                "uri": "spotify:page:0JQ5DAt0tbjZptfcdMSKl3",
+                "pagePagination": {"offset": 10, "limit": 10},
+                "sectionPagination": {"offset": 0, "limit": 20},
+                "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+                "includeEpisodeContentRatingsV2": false,
+            })
+        );
     }
 }

@@ -589,6 +589,7 @@ fn search_once(
     rt.block_on(pathfinder::query(
         session.clone(),
         op.name(),
+        op.root(),
         op.builtin()[0].to_string(),
         pathfinder::search_variables(term, offset, super::search::PAGE),
     ))
@@ -714,6 +715,7 @@ fn search_bogus_override_hash_is_skipped() {
                 rt.block_on(super::pathfinder::query(
                     s.clone(),
                     Operation::Desktop.name(),
+                    Operation::Desktop.root(),
                     hash.to_string(),
                     super::pathfinder::search_variables("bonobo", 0, super::search::PAGE),
                 ))
