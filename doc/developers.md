@@ -62,7 +62,12 @@ The feature adds these commands, also usable from the ncspot command line:
   total and busy flag per tab, calls in flight, milliseconds since the last call, the last
   command error, internal API and Web API counters, and rate-limit state. It also reports
   `library_done` (the first library sync finished), `player` (`status`, `position_ms`),
-  `session` (`valid`, `reconnects`) and `areas.library` (`internal_ok`, `fallback`, `latched`).
+  `session` (`valid`, `reconnects`) and `areas.library` (`internal_ok`, `fallback`, `latched`);
+  the other areas (`metadata`, `playlists`, `search`, `recommendations`, `browse`) have the same
+  fields. A tab that loads on first show (Browse, Related Artists) has an optional `state` in its
+  `tabs` entry: `loading`, `list`, `empty` or `failed`, absent for other tabs and for a tab never
+  shown; such a tab is `busy` only while its fetch runs. The category view reports view
+  `category`, the category name as `title` and the top-level `state` with the same values.
   `internal_ok` counts each page request and each metadata batch, not each sync.
 
 Each scenario runs ncspot in its own tmux server (`nix shell nixpkgs#tmux` is used when tmux is
@@ -86,6 +91,11 @@ resumes after the session is dropped; runs with `--play`). `library_delta` measu
 against the sync token from the same run's startup sync. Drive runs never write the library
 caches back, so every drive run repeats the one-time startup full fetch (and is slower) until
 the real ncspot, built with the internal library sync, has synced and refreshed the cache.
+
+The `radio`, `radio_area_off`, `browse`, `browse_area_off` and `related` scenarios run only when
+named. `browse` and `browse_area_off` show the Browse tab and open its first category, `related`
+shows an artist's Related Artists tab; each checks the tab or view `state` and the counters of its
+area.
 
 To add a scenario, write a function in `tools/drive.py` that sends commands and checks the dump,
 and register it in `SCENARIOS` with the config keys it needs. Headless probes of the same model

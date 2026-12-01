@@ -275,8 +275,8 @@ Note: \<FOO\> - mandatory arg; [BAR] - optional arg
 | `noop`                                                           | Do nothing. Useful for disabling default keybindings. See [custom keybindings](#custom-keybindings).                                                                                                                                                            |
 | `reload`                                                         | Reload the configuration from disk. See [Configuration](#configuration).                                                                                                                                                                                        |
 | `reconnect`                                                      | Reconnect to Spotify (useful when session has expired or connection was lost)                                                                                                                                                                                   |
-| `update`                                                         | Download the whole library again, ignoring what is cached.                                                                                                                                                                                                      |
-| `update tab`                                                     | Sync the changes of the current library tab only (tracks and albums sync together).                                                                                                                                                                             |
+| `update`                                                         | Download the whole library again, ignoring what is cached. Also reloads the Browse list (at most once every 30 seconds).                                                                                                                                        |
+| `update tab`                                                     | Sync the changes of the current library tab only (tracks and albums sync together). On the Browse tab it reloads the Browse list (at most once every 30 seconds).                                                                                                |
 | `pin`                                                            | Pin the selected playlist (Playlists tab or open playlist) to the top of the Playlists tab. At most 4 items can be pinned. Needs the internal API. |
 | `unpin`                                                          | Unpin the selected playlist. Needs the internal API. |
 | `add [current]`                                                  | Add selected track to playlist, if `current` is passed the currently playing track will be added                                                                                                                                                                |
@@ -405,6 +405,7 @@ Possible configuration values are:
 | `internal_api_areas.playlists`  | Your playlist list and playlist contents                       | `true`, `false`                                                                       | `true`              |
 | `internal_api_areas.search`     | Text search                                                    | `true`, `false`                                                                       | `true`              |
 | `internal_api_areas.recommendations` | Radio for the "similar" actions (needs `playlists` and `metadata`) | `true`, `false`                                                                  | `true`              |
+| `internal_api_areas.browse`     | The Browse tab and its categories                              | `true`, `false`                                                                       | `true`              |
 
 1. If built with the `cover` feature.
 2. By default the statusbar will show a play icon when a track is playing and
@@ -509,14 +510,17 @@ put your app's client secret in the configuration.
 New apps run in Spotify's Development Mode, which can't use some endpoints.
 ncspot keeps using the shared client ID for those, so these features keep
 working: the Web API fallback of search and of `similar` (recommendations),
-an artist's top tracks and related artists, browse categories, and
-Spotify-owned playlists such as Discover Weekly. Development Mode apps are also limited to 5 users, and the app owner
+an artist's top tracks and, as a fallback, related artists and browse
+categories, and Spotify-owned playlists such as Discover Weekly. Made For You
+and other personalised categories are not available over the Web API, so they
+need the internal API. Development Mode apps are also limited to 5 users, and the app owner
 needs Premium.
 
 ### Internal API
 
 ncspot can load metadata (tracks, albums, artists, shows, episodes and your
-profile) and radio for the "similar" actions through Spotify's internal API,
+profile), related artists, the Browse tab and radio for the "similar" actions
+through Spotify's internal API,
 the one the official desktop client uses, over the same connection it uses
 for playback. These requests do not
 count against the Web API client ID's rate limit.
@@ -525,7 +529,7 @@ count against the Web API client ID's rate limit.
   before.
 - `[internal_api_areas]` turns single areas off, for example
   `metadata = false`. The areas are `metadata`, `library`, `playlists`,
-  `search` and `recommendations`.
+  `search`, `recommendations` and `browse`.
 - `recommendations` is the radio behind `similar`: for a track, an album or an
   artist it opens Spotify's own radio playlist, and for a playlist the tracks
   of its station. The view shows `Loading...` first and ends in
@@ -540,6 +544,28 @@ count against the Web API client ID's rate limit.
   more than 200 items). A rate limit or
   a network failure on the radio calls does not fall back: the view shows
   `Radio is not available right now`.
+- Related artists (the Related Artists tab of an artist) belong to the
+  `metadata` area. The tab loads when you first show it and says `Loading...`,
+  then lists the artists, or shows `No related artists` or
+  `Related artists are not available right now`. It is not retried until you
+  open the artist again.
+- `browse` covers the Browse tab and the categories. Both load when you first
+  show them, not at startup. The Browse tab lists the categories (`No categories`
+  or `Browse is not available right now` when there are none). Opening a
+  category shows its playlists and albums in shelves with a heading each
+  (`Other` for a shelf without a title); a category without any shows
+  `No playlists in this category`. `update` or `update tab` on the Browse tab
+  reloads the list, at most once every 30 seconds: the list shown stays until
+  the new one is in, and a failed reload keeps it. Made For You and other
+  personalised categories exist only on the internal API: with `browse` off, or
+  when the internal API gives nothing, a category is read from the Web API, and
+  those categories then show `Browse is not available right now`. Playlists and
+  albums in a category are filled in when you open or play them.
+- If the internal API gives no usable answer for related artists or for
+  Browse, or refuses it, ncspot uses the Web API for that request. After
+  repeated refusals the area (or, for related artists, only that request) is
+  given up until the next start, with the notice described below. A rate limit
+  or a network failure does not fall back: the view shows its failed text.
 - Changes to `internal_api` or `[internal_api_areas]` take effect after a
   restart; `:reload` does not apply them.
 - If Spotify changes the internal API, ncspot shows "Spotify internal API
@@ -565,7 +591,9 @@ configuration folder, next to `config.toml`:
 ```
 
 The keys are `searchDesktop`, `searchTracks`, `searchArtists`,
-`searchAlbums`, `searchPlaylists` and `searchPodcasts`; each holds a list of at
+`searchAlbums`, `searchPlaylists`, `searchPodcasts`, `queryArtistRelated`
+(related artists), `browseAll` (the category list) and `browsePage` (a
+category's content); each holds a list of at
 most 8 hashes, tried before the built-in ones. Invalid entries are skipped with
 a warning in the log. ncspot never writes this file.
 
