@@ -94,7 +94,6 @@ impl<T: Send + 'static> LazyView<T> {
     }
 
     /// Harness view name; default `lazy`.
-    #[cfg_attr(not(all(test, feature = "harness")), allow(dead_code))]
     pub fn with_view_name(mut self, name: &'static str) -> Self {
         self.view_name = name;
         self

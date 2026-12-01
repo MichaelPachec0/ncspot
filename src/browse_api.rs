@@ -127,7 +127,6 @@ pub enum Categories {
 }
 
 /// The content of one category: internal shelves, or the Web API's playlist pages.
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum CategoryContent {
     Shelves(Vec<Shelf>),
     Web(ApiResult<Playlist>),

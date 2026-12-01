@@ -2002,7 +2002,6 @@ impl WebApi {
     /// The content of the category `category_id`: internal shelves, or the Web API's
     /// category playlists when the internal path is not used for this call. `open()` is asked
     /// before a second internal page. `None` when it failed or the view was closed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn category_content(
         &self,
         category_id: &str,

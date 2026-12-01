@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Used by the category view in a later task.
-
 use std::sync::Arc;
 
 use crate::internal_api::browse::{Shelf, ShelfItem};
