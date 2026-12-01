@@ -66,6 +66,7 @@ pub struct Areas {
     pub playlists: AreaCounts,
     pub search: AreaCounts,
     pub recommendations: AreaCounts,
+    pub browse: AreaCounts,
 }
 
 /// Which clients are inside a rate-limit window.
@@ -248,6 +249,7 @@ pub fn build_dump(
             playlists: api.area_counts(Area::Playlists),
             search: api.area_counts(Area::Search),
             recommendations: api.area_counts(Area::Recommendations),
+            browse: api.area_counts(Area::Browse),
         },
         web: api.web_calls(),
         throttled: Throttled {
@@ -897,6 +899,11 @@ mod tests {
                     fallback: 0,
                     latched: false,
                 },
+                browse: AreaCounts {
+                    internal_ok: 0,
+                    fallback: 0,
+                    latched: false,
+                },
             },
             web: WebCalls {
                 shared: 0,
@@ -941,7 +948,7 @@ mod tests {
         let json = serde_json::to_string(&sample()).unwrap();
         assert_eq!(
             json,
-            r#"{"seq":7,"view":"album","state":null,"title":"T","tab":"Tracks","tabs":[{"name":"Tracks","rows":12,"playable":11,"max":12,"busy":false}],"in_flight":0,"pending_writes":0,"item_write":null,"quiet_ms":850,"error":null,"areas":{"metadata":{"internal_ok":14,"fallback":0,"latched":false},"library":{"internal_ok":3,"fallback":0,"latched":false},"playlists":{"internal_ok":5,"fallback":1,"latched":false},"search":{"internal_ok":2,"fallback":0,"latched":false},"recommendations":{"internal_ok":0,"fallback":0,"latched":false}},"web":{"shared":0,"personal":2},"throttled":{"shared":false,"personal":false,"internal":false},"library_done":true,"playlists":{"stored":9,"layout":8,"last_test_len":3,"last_test_order":"ABC","last_test_renamed":false,"sync_ms":60000,"library_sync_ms":61000},"player":{"status":"playing","position_ms":1200},"session":{"valid":true,"reconnects":1},"queue":{"len":3,"distinct":3,"current":1,"shuffle":true,"order":[1,2,0]},"test_playlists":[]}"#
+            r#"{"seq":7,"view":"album","state":null,"title":"T","tab":"Tracks","tabs":[{"name":"Tracks","rows":12,"playable":11,"max":12,"busy":false}],"in_flight":0,"pending_writes":0,"item_write":null,"quiet_ms":850,"error":null,"areas":{"metadata":{"internal_ok":14,"fallback":0,"latched":false},"library":{"internal_ok":3,"fallback":0,"latched":false},"playlists":{"internal_ok":5,"fallback":1,"latched":false},"search":{"internal_ok":2,"fallback":0,"latched":false},"recommendations":{"internal_ok":0,"fallback":0,"latched":false},"browse":{"internal_ok":0,"fallback":0,"latched":false}},"web":{"shared":0,"personal":2},"throttled":{"shared":false,"personal":false,"internal":false},"library_done":true,"playlists":{"stored":9,"layout":8,"last_test_len":3,"last_test_order":"ABC","last_test_renamed":false,"sync_ms":60000,"library_sync_ms":61000},"player":{"status":"playing","position_ms":1200},"session":{"valid":true,"reconnects":1},"queue":{"len":3,"distinct":3,"current":1,"shuffle":true,"order":[1,2,0]},"test_playlists":[]}"#
         );
     }
 

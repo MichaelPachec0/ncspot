@@ -29,7 +29,7 @@ use crate::events::{Event, EventManager};
 use crate::internal_api::AreaCounts;
 use crate::internal_api::collection::{self, Delta, Listing};
 use crate::internal_api::error::InternalError;
-use crate::internal_api::hashes::HashStore;
+use crate::internal_api::hashes::{HashStore, Operation};
 use crate::internal_api::metadata::Missing;
 use crate::internal_api::playlist::{self, Head, PlaylistItem, RootHead, Rootlist};
 use crate::internal_api::playlist_write::{self, Created};
@@ -533,6 +533,39 @@ impl WebApi {
                 });
             }
         }
+    }
+
+    /// Give up related artists and tell the UI once with `Event::InternalApiFallback`
+    /// (`related artists`, `protocol changed`). Never latches `Area::Metadata`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn give_up_related(&self) {
+        if self.internal.retire_related() {
+            debug!("internal API related artists given up for the session");
+            if let Some(events) = &self.events {
+                events.try_send(Event::InternalApiFallback {
+                    area: "related artists",
+                    reason: "protocol changed".to_string(),
+                });
+            }
+        }
+    }
+
+    /// Record a failed request of `op`; see [InternalApi::strike].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn strike(&self, op: Operation, key: u64) -> usize {
+        self.internal.strike(op, key)
+    }
+
+    /// Forget the strikes of `op`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn clear_strikes(&self, op: Operation) {
+        self.internal.clear_strikes(op);
+    }
+
+    /// Whether related artists were given up.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn related_retired(&self) -> bool {
+        self.internal.related_retired()
     }
 
     /// Count a call in `area` that fell back to the Web API after an internal failure.
@@ -2419,6 +2452,27 @@ mod test {
                 latched: false
             }
         );
+    }
+
+    #[test]
+    fn give_up_related_sends_one_event_and_never_latches_metadata() {
+        let events = EventManager::new_for_test();
+        let mut api = WebApi::new(&crate::config::Config::new_for_test());
+        api.set_events(events.clone());
+        assert!(!api.related_retired());
+        api.give_up_related();
+        api.give_up_related();
+        assert!(api.related_retired());
+        let sent: Vec<_> = events.msg_iter().collect();
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            &sent[0],
+            Event::InternalApiFallback { area: "related artists", reason }
+                if reason == "protocol changed"
+        ));
+        assert!(api.internal_usable(Area::Metadata));
+        assert_eq!(api.strike(Operation::BrowseAll, 1), 1);
+        api.clear_strikes(Operation::BrowseAll);
     }
 
     #[test]
