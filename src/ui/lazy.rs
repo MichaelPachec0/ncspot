@@ -54,6 +54,7 @@ enum Shown {
 /// See the module docs.
 pub struct LazyView<T: Send + 'static> {
     title: String,
+    #[cfg_attr(not(feature = "harness"), allow(dead_code))]
     view_name: &'static str,
     texts: Texts,
     fetch: Arc<Fetch<T>>,
@@ -93,6 +94,7 @@ impl<T: Send + 'static> LazyView<T> {
     }
 
     /// Harness view name; default `lazy`.
+    #[cfg_attr(not(feature = "harness"), allow(dead_code))]
     pub fn with_view_name(mut self, name: &'static str) -> Self {
         self.view_name = name;
         self
@@ -186,6 +188,16 @@ impl<T: Send + 'static> LazyView<T> {
         }
     }
 
+    /// Whether a fetch runs and has not stored its result yet. A result waiting for
+    /// `layout` does not count: a tab left before its fetch ended is not laid out again
+    /// until it is shown, and must not stay busy until then.
+    #[cfg(feature = "harness")]
+    fn fetching(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|slot| slot.lock().is_none())
+    }
+
     /// The one tab the harness sees, named after the view's title.
     #[cfg(feature = "harness")]
     fn tab_state(&self) -> crate::harness::TabState {
@@ -199,11 +211,11 @@ impl<T: Send + 'static> LazyView<T> {
         };
         match &self.shown {
             Shown::NotStarted => bare(false, None),
-            Shown::Loading => bare(true, Some("loading")),
+            Shown::Loading => bare(self.fetching(), Some("loading")),
             Shown::Empty => bare(false, Some("empty")),
             Shown::Failed => bare(false, Some("failed")),
             Shown::List(inner) => {
-                let reloading = self.running.is_some();
+                let reloading = self.fetching();
                 match inner
                     .harness_state()
                     .and_then(|state| state.tabs.into_iter().next())
@@ -608,11 +620,11 @@ mod tests {
         view.layout(Vec2::new(40, 4));
     }
 
-    /// A view showing the list `a`, `b`.
+    /// A view showing the list `alpha`, `beta`.
     fn listed() -> (LazyView<Vec<String>>, Rig) {
         let (mut view, rig) = view();
         layout(&mut view);
-        rig.end(Step::Give(rows(&["a", "b"])));
+        rig.end(Step::Give(rows(&["alpha", "beta"])));
         layout(&mut view);
         assert_eq!(view.state_name(), "list");
         (view, rig)
@@ -762,11 +774,14 @@ mod tests {
         let (mut view, rig) = listed();
         assert!(view.reload());
         let text = draw(&mut view);
-        assert!(text.contains('a') && !text.contains("Loading..."), "{text}");
+        assert!(
+            text.contains("alpha") && !text.contains("Loading..."),
+            "{text}"
+        );
         assert_eq!(view.state_name(), "list");
         rig.end(Step::Give(None));
         let text = draw(&mut view);
-        assert!(text.contains('a') && text.contains('b'), "{text}");
+        assert!(text.contains("alpha") && text.contains("beta"), "{text}");
         assert!(!text.contains("not available"), "{text}");
         assert_eq!(view.state_name(), "list");
         assert!(view.reload(), "the failed reload is over");
@@ -793,12 +808,16 @@ mod tests {
         assert!(view.reload());
         for _ in 0..3 {
             let text = draw(&mut view);
-            assert!(text.contains('a') && !text.contains("new"), "{text}");
+            assert!(text.contains("alpha"), "{text}");
+            assert!(
+                !text.contains("Loading...") && !text.contains("new"),
+                "{text}"
+            );
         }
         assert_eq!(rig.built(), 1, "the old result is not built again");
         rig.end(Step::Give(rows(&["new"])));
         let text = draw(&mut view);
-        assert!(text.contains("new"), "{text}");
+        assert!(text.contains("new") && !text.contains("alpha"), "{text}");
         assert_eq!(rig.built(), 2);
     }
 
@@ -876,6 +895,29 @@ mod tests {
             let failed = state(&view);
             assert_eq!(failed.state.as_deref(), Some("failed"));
             assert_eq!(failed.tabs, vec![tab(0, false, Some("failed"))]);
+        }
+
+        #[test]
+        fn a_tab_left_while_loading_is_not_busy_once_its_fetch_ended() {
+            let (mut view, rig) = view();
+            layout(&mut view);
+            assert_eq!(state(&view).tabs, vec![tab(0, true, Some("loading"))]);
+            // Not laid out again: the result stays in its slot.
+            rig.end(Step::Give(rows(&["a"])));
+            let left = state(&view);
+            assert_eq!(left.state.as_deref(), Some("loading"));
+            assert_eq!(left.tabs, vec![tab(0, false, Some("loading"))]);
+        }
+
+        #[test]
+        fn a_list_left_while_reloading_is_not_busy_once_the_reload_ended() {
+            let (mut view, rig) = listed();
+            assert!(view.reload());
+            assert_eq!(state(&view).tabs, vec![tab(2, true, Some("list"))]);
+            rig.end(Step::Give(None));
+            let left = state(&view);
+            assert_eq!(left.state.as_deref(), Some("list"));
+            assert_eq!(left.tabs, vec![tab(2, false, Some("list"))]);
         }
 
         #[test]
