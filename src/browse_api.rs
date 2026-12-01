@@ -3,6 +3,7 @@
 //! instead, when the call failed, and when the internal path is given up for the session.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
@@ -132,8 +133,14 @@ pub enum CategoryContent {
     Web(ApiResult<Playlist>),
 }
 
-/// The strike key of a request: the hash of its variables' text.
-fn request_key(variables: &Value) -> u64 {
+/// The strike key of a failed request. Distinct requests count once each: the key is the hash
+/// of the variables' text. `BrowseAll` always sends the same variables, so each of its failed
+/// loads is a strike of its own: the key is a fresh number every time.
+fn strike_key(op: Operation, variables: &Value) -> u64 {
+    static NEXT_LOAD: AtomicU64 = AtomicU64::new(0);
+    if op == Operation::BrowseAll {
+        return NEXT_LOAD.fetch_add(1, Ordering::Relaxed);
+    }
     let mut hasher = DefaultHasher::new();
     variables.to_string().hash(&mut hasher);
     hasher.finish()
@@ -206,7 +213,7 @@ pub(crate) fn internal_call<T>(
             Effect::Fallback => b.count_fallback(area),
             Effect::FallbackStrike => {
                 b.count_fallback(area);
-                if b.strike(op, request_key(variables)) >= STRIKES_TO_GIVE_UP {
+                if b.strike(op, strike_key(op, variables)) >= STRIKES_TO_GIVE_UP {
                     give_up(b, op);
                 }
             }
@@ -735,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_same_failing_request_three_times_does_not_give_up() {
-        for op in OPS {
+        for op in [Operation::ArtistRelated, Operation::BrowsePage] {
             let b = Fake::new(|_, _, _| Ok(unreadable()));
             for _ in 0..3 {
                 call(&b, op, "same", true);
@@ -743,6 +750,16 @@ mod tests {
             assert_eq!(b.sends(), 3);
             assert!(!b.given_up(op));
         }
+    }
+
+    #[test]
+    fn three_unreadable_category_lists_latch_browse() {
+        let b = Fake::new(|_, _, _| Ok(unreadable()));
+        assert!(is_web(&categories_with(&b)));
+        assert!(is_web(&categories_with(&b)));
+        assert!(b.latched.lock().is_empty());
+        assert!(is_web(&categories_with(&b)));
+        assert_eq!(*b.latched.lock(), vec![browse_give_up()]);
     }
 
     #[test]
