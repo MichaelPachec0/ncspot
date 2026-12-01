@@ -1,4 +1,5 @@
 <div align="center" style="text-align:center">
+  <h1>⚠️This is a personal fork only, expect bugs no support and can be abandoned at any time.⚠️</h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="images/logo_text_dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="images/logo_text_light.svg">
