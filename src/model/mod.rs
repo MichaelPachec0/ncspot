@@ -1,5 +1,6 @@
 pub mod album;
 pub mod artist;
+pub mod browse_item;
 pub mod category;
 pub mod episode;
 pub mod playable;
