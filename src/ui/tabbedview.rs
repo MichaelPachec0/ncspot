@@ -428,6 +428,7 @@ impl ViewExt for TabbedView {
             .iter()
             .filter_map(|tab| {
                 let state = tab.harness_state()?;
+                // The tab keeps its rows, `busy` and `state`; only its name is the tab's.
                 let mut first = state.tabs.into_iter().next()?;
                 first.name = tab.name().to_string();
                 Some(first)

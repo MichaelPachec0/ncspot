@@ -669,6 +669,7 @@ fn tab_state<I: ListItem>(
         playable: items.iter().filter(|i| i.is_playable()).count(),
         max,
         busy,
+        state: None,
     }
 }
 
