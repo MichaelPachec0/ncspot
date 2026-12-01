@@ -196,7 +196,9 @@ pub(crate) fn internal_call<T>(
                 (Internal::UseWeb, Effect::None)
             }
         }
-        Err(RotateError::Failed(InternalError::Denied | InternalError::NotFound)) => {
+        // Denied: the Web API answers this once, as search and radio do; no strike.
+        Err(RotateError::Failed(InternalError::Denied)) => (Internal::UseWeb, Effect::Fallback),
+        Err(RotateError::Failed(InternalError::NotFound)) => {
             (Internal::UseWeb, Effect::FallbackStrike)
         }
         Err(RotateError::Failed(
@@ -700,15 +702,28 @@ mod tests {
     }
 
     #[test]
-    fn denied_and_not_found_count_a_fallback_and_strike() {
+    fn not_found_counts_a_fallback_and_strikes() {
         for op in OPS {
-            for err in [InternalError::Denied, InternalError::NotFound] {
-                let b = Fake::new(move |_, _, _| Err(err.clone()));
-                assert!(is_web(&call(&b, op, "k", true)));
-                assert_eq!(*b.fallbacks.lock(), vec![area_of(op)]);
-                assert_eq!(*b.strike_calls.lock(), 1);
-                assert!(!b.given_up(op));
+            let b = Fake::new(|_, _, _| Err(InternalError::NotFound));
+            assert!(is_web(&call(&b, op, "k", true)));
+            assert_eq!(*b.fallbacks.lock(), vec![area_of(op)]);
+            assert_eq!(*b.strike_calls.lock(), 1);
+            assert!(!b.given_up(op));
+        }
+    }
+
+    #[test]
+    fn denied_uses_the_web_without_a_strike_or_give_up() {
+        for op in OPS {
+            let b = Fake::new(|_, _, _| Err(InternalError::Denied));
+            for key in ["1", "2", "3"] {
+                assert!(is_web(&call(&b, op, key, true)));
             }
+            assert_eq!(b.sends(), 3);
+            assert_eq!(*b.fallbacks.lock(), vec![area_of(op); 3]);
+            assert_eq!(*b.strike_calls.lock(), 0);
+            assert!(!*b.retired.lock());
+            assert!(b.latched.lock().is_empty());
         }
     }
 
