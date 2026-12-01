@@ -161,8 +161,9 @@ impl<T: Send + 'static> LazyView<T> {
     }
 
     /// Take the result of the running fetch if it has ended, and show what it gives.
-    /// Runs on the UI thread, from `layout`.
-    fn take_result(&mut self) {
+    /// Runs on the UI thread, from `layout`; a wrapper calls it before `reload` so that a
+    /// result waiting in its slot does not count as a fetch that runs.
+    pub fn take_result(&mut self) {
         let Some(slot) = &self.running else {
             return;
         };

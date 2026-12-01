@@ -138,6 +138,9 @@ impl ViewWrapper for BrowseView {
     wrap_impl!(self.lazy: LazyView<Categories>);
 
     fn wrap_layout(&mut self, size: Vec2) {
+        // A finished fetch is taken first: its result waiting in the slot is not a fetch that
+        // runs, so a reload request is not dropped because of it.
+        self.lazy.take_result();
         self.take_reload_request();
         let first = self.lazy.state_name() == "not_started";
         self.lazy.layout(size);
@@ -404,6 +407,21 @@ mod tests {
         layout(&mut view);
         assert_eq!(rig.starts(), 1);
         assert_eq!(view.lazy.state_name(), "list");
+    }
+
+    #[test]
+    fn a_reload_while_a_finished_result_waits_shows_it_and_reloads_once() {
+        let (mut view, rig) = browse();
+        layout(&mut view);
+        // The first fetch ends while the tab is hidden: its result waits, no layout takes it.
+        rig.run();
+        rig.at(31);
+        rig.bump();
+        layout(&mut view);
+        assert_eq!(view.lazy.state_name(), "list");
+        assert_eq!(rig.starts(), 2);
+        layout(&mut view);
+        assert_eq!(rig.starts(), 2);
     }
 
     #[test]
