@@ -144,7 +144,8 @@ fn category_row(item: &Value) -> Option<Category> {
 }
 
 /// The category list from `/data/browseStart`. Made For You comes first when present, then
-/// the reply order. No category at all is unreadable.
+/// the reply order; a category in more than one section is kept once, where it first appears.
+/// No category at all is unreadable.
 pub fn read_categories(root: &Value) -> Reply<Vec<Category>> {
     match head(root, "BrowseSectionContainer") {
         Head::Expected => {}
@@ -154,10 +155,12 @@ pub fn read_categories(root: &Value) -> Reply<Vec<Category>> {
     let Some(sections) = read_sections(root) else {
         return Reply::Unreadable;
     };
+    let mut taken = HashSet::new();
     let mut categories: Vec<Category> = sections
         .iter()
         .flat_map(|(_, items)| items.iter())
         .filter_map(category_row)
+        .filter(|category| taken.insert(category.id.clone()))
         .collect();
     if categories.is_empty() {
         return Reply::Unreadable;
@@ -633,6 +636,28 @@ mod tests {
         };
         let ids: Vec<_> = cats.iter().map(|c| c.id.clone()).collect();
         assert_eq!(ids, [MADE_FOR_YOU.to_string(), id('a'), id('b'), id('d')]);
+    }
+
+    #[test]
+    fn categories_show_made_for_you_once_when_two_sections_hold_it() {
+        let root = json!({
+            "__typename": "BrowseSectionContainer",
+            "sections": {"items": [
+                section("BrowseGridSectionData", Some("Shelf A"), json!([
+                    card(&id('a'), "Category 1"),
+                    card(MADE_FOR_YOU, "Category 2")
+                ])),
+                section("BrowseGridSectionData", Some("Shelf B"), json!([
+                    card(MADE_FOR_YOU, "Category 2"),
+                    card(&id('b'), "Category 3")
+                ]))
+            ]}
+        });
+        let Reply::Data(cats) = read_categories(&root) else {
+            panic!("not data");
+        };
+        let ids: Vec<_> = cats.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(ids, [MADE_FOR_YOU.to_string(), id('a'), id('b')]);
     }
 
     #[test]
