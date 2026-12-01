@@ -768,3 +768,112 @@ fn radio_calls_answer_live() {
         assert!(!tracks.is_empty(), "station tracks");
     });
 }
+
+/// One browse-area query with the first built-in hash of `op`; returns the root object.
+/// Panics with the outcome kind only: a reply is never printed.
+fn browse_root(
+    rt: &tokio::runtime::Runtime,
+    session: &Session,
+    op: super::hashes::Operation,
+    variables: serde_json::Value,
+) -> serde_json::Value {
+    use super::pathfinder::{self, Outcome};
+    let outcome = rt
+        .block_on(pathfinder::query(
+            session.clone(),
+            op.name(),
+            op.root(),
+            op.builtin()[0].to_string(),
+            variables,
+        ))
+        .unwrap_or_else(|e| panic!("{}: query failed: {e:?}", op.name()));
+    match outcome {
+        Outcome::Answer(root) | Outcome::Partial(root) => root,
+        Outcome::BadHash => panic!("{}: bad hash (412)", op.name()),
+        Outcome::BadRequest => panic!("{}: bad request (400)", op.name()),
+        Outcome::NoResult => panic!("{}: no result at the root", op.name()),
+    }
+}
+
+#[test]
+#[ignore = "needs cached librespot credentials and network"]
+fn related_artists_live() {
+    use super::browse::read_related;
+    use super::hashes::{Operation, Reply};
+    use super::pathfinder::related_variables;
+    with_session(|rt, s| {
+        let root = browse_root(rt, &s, Operation::ArtistRelated, related_variables(ARTIST));
+        match read_related(&root) {
+            Reply::Data(artists) => {
+                println!("related artists: {}", artists.len());
+                assert!(!artists.is_empty(), "at least one related artist");
+            }
+            Reply::Missing => panic!("related artists: Missing"),
+            Reply::Unreadable => panic!("related artists: Unreadable"),
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs cached librespot credentials and network"]
+fn browse_all_live() {
+    use super::browse::read_categories;
+    use super::hashes::{Operation, Reply};
+    use super::pathfinder::browse_all_variables;
+    with_session(|rt, s| {
+        let root = browse_root(rt, &s, Operation::BrowseAll, browse_all_variables());
+        match read_categories(&root) {
+            Reply::Data(categories) => {
+                println!("categories: {}", categories.len());
+                assert!(!categories.is_empty(), "at least one category");
+            }
+            Reply::Missing => panic!("categories: Missing"),
+            Reply::Unreadable => panic!("categories: Unreadable"),
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs cached librespot credentials and network"]
+fn browse_page_live() {
+    use super::browse::read_page;
+    use super::hashes::{Operation, Reply};
+    use super::pathfinder::browse_page_variables;
+    use std::time::Duration;
+    const CATEGORY: &str = "0JQ5DAqbMKFSi39LMRT0Cy";
+    with_session(|rt, s| {
+        let root = browse_root(
+            rt,
+            &s,
+            Operation::BrowsePage,
+            browse_page_variables(CATEGORY, 0),
+        );
+        let first = match read_page(&root, 0) {
+            Reply::Data(page) => page,
+            Reply::Missing => panic!("first page: Missing"),
+            Reply::Unreadable => panic!("first page: Unreadable"),
+        };
+        println!("first page: {} shelves", first.shelves.len());
+        let next = first
+            .next_offset
+            .expect("the first page has no next_offset, so there is no second page to read");
+        std::thread::sleep(Duration::from_secs(3));
+        let root = browse_root(
+            rt,
+            &s,
+            Operation::BrowsePage,
+            browse_page_variables(CATEGORY, next),
+        );
+        match read_page(&root, next) {
+            Reply::Data(page) => {
+                println!(
+                    "second page (offset {next}): {} shelves",
+                    page.shelves.len()
+                );
+                assert!(!page.shelves.is_empty(), "the second page has a shelf");
+            }
+            Reply::Missing => panic!("second page: Missing"),
+            Reply::Unreadable => panic!("second page: Unreadable"),
+        }
+    });
+}
