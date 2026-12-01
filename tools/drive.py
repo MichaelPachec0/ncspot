@@ -1298,7 +1298,8 @@ def sc_related(inst, args):
     rows = tab(d, "Related Artists")["rows"]
     expect(rows > 0, "rows in the Related Artists tab", rows)
     m = area_delta(inst, d, "metadata")
-    expect(m["internal_ok"] == 1, "one metadata call", m)
+    # Other metadata calls of the artist view may land in the same window: at least one.
+    expect(m["internal_ok"] >= 1, "a metadata call", m)
     expect(m["fallback"] == 0 and m["web"] == 0, "no fallback and no Web API call", m)
 
 
