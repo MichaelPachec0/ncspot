@@ -44,13 +44,11 @@ pub fn search_variables(term: &str, offset: usize, limit: usize) -> Value {
 }
 
 /// Variables of `queryArtistRelated`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn related_variables(artist_id: &str) -> Value {
     json!({ "uri": format!("spotify:artist:{artist_id}") })
 }
 
 /// Variables of `browseAll`: the first ten pages of categories, up to 99 sections each.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn browse_all_variables() -> Value {
     json!({
         "pagePagination": { "offset": 0, "limit": 10 },
@@ -60,7 +58,6 @@ pub fn browse_all_variables() -> Value {
 }
 
 /// Variables of `browsePage`: one page of the category page `page_id`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn browse_page_variables(page_id: &str, offset: usize) -> Value {
     json!({
         "uri": format!("spotify:page:{page_id}"),

@@ -13,23 +13,18 @@ use crate::model::category::Category;
 use crate::model::playlist::Playlist;
 
 /// The Made For You category page, listed first when present.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const MADE_FOR_YOU: &str = "0JQ5DAt0tbjZptfcdMSKl3";
 /// The DJ playlist, which librespot cannot play; dropped from category pages.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const DJ_PLAYLIST: &str = "37i9dQZF1EYkqdzj48dyYq";
 /// The label of a section without a title.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const OTHER_LABEL: &str = "Other";
 
 /// 22 characters, each ASCII alphanumeric.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn valid_id(id: &str) -> bool {
     id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// One row of a shelf.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone)]
 pub enum ShelfItem {
     Playlist(Playlist),
@@ -37,7 +32,6 @@ pub enum ShelfItem {
 }
 
 /// One section of a category page.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone)]
 pub struct Shelf {
     pub title: String,
@@ -45,14 +39,12 @@ pub struct Shelf {
 }
 
 /// One page of a category.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Page {
     pub shelves: Vec<Shelf>,
     pub next_offset: Option<usize>,
 }
 
 /// What the root object's `__typename` says.
-#[cfg_attr(not(test), allow(dead_code))]
 enum Head {
     Expected,
     Missing,
@@ -60,7 +52,6 @@ enum Head {
 }
 
 /// `Other` also when the root is not an object or has no typename.
-#[cfg_attr(not(test), allow(dead_code))]
 fn head(root: &Value, expected: &str) -> Head {
     match root.get("__typename").and_then(Value::as_str) {
         Some(typename) if typename == expected => Head::Expected,
@@ -71,7 +62,6 @@ fn head(root: &Value, expected: &str) -> Head {
 
 /// The array at `pointer`: `Some(&[])` for an explicit `null`, `None` when absent or of
 /// another type.
-#[cfg_attr(not(test), allow(dead_code))]
 fn list_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a [Value]> {
     match value.pointer(pointer)? {
         Value::Array(items) => Some(items),
@@ -81,13 +71,11 @@ fn list_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a [Value]> {
 }
 
 /// The part of `uri` after `prefix` when it is a valid id.
-#[cfg_attr(not(test), allow(dead_code))]
 fn id_after<'a>(uri: &'a str, prefix: &str) -> Option<&'a str> {
     uri.strip_prefix(prefix).filter(|id| valid_id(id))
 }
 
 /// A non-empty string at `pointer`.
-#[cfg_attr(not(test), allow(dead_code))]
 fn text_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value
         .pointer(pointer)
@@ -96,7 +84,6 @@ fn text_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
 }
 
 /// The id and name of an artist entry (`uri`, `profile.name`); `None` to skip it.
-#[cfg_attr(not(test), allow(dead_code))]
 fn artist_entry(item: &Value) -> Option<(String, String)> {
     let id = id_after(text_at(item, "/uri")?, "spotify:artist:")?;
     let name = text_at(item, "/profile/name")?;
@@ -104,7 +91,6 @@ fn artist_entry(item: &Value) -> Option<(String, String)> {
 }
 
 /// Related artists from `/data/artistUnion`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_related(root: &Value) -> Reply<Vec<Artist>> {
     match head(root, "Artist") {
         Head::Expected => {}
@@ -132,7 +118,6 @@ pub fn read_related(root: &Value) -> Reply<Vec<Artist>> {
 /// The sections of a `BrowseSectionContainer` with their item lists, in order. A section
 /// whose `sectionItems/items` is absent or of a wrong type is left out. `None` when
 /// `sections/items` is absent or of a wrong type, or when every section was left out.
-#[cfg_attr(not(test), allow(dead_code))]
 fn read_sections(root: &Value) -> Option<Vec<(&Value, &[Value])>> {
     let sections = list_at(root, "/sections/items")?;
     let read: Vec<_> = sections
@@ -146,7 +131,6 @@ fn read_sections(root: &Value) -> Option<Vec<(&Value, &[Value])>> {
 }
 
 /// A category card: uri `spotify:page:<id>` and a non-empty title.
-#[cfg_attr(not(test), allow(dead_code))]
 fn category_row(item: &Value) -> Option<Category> {
     let id = id_after(text_at(item, "/uri")?, "spotify:page:")?;
     let name = text_at(
@@ -161,7 +145,6 @@ fn category_row(item: &Value) -> Option<Category> {
 
 /// The category list from `/data/browseStart`. Made For You comes first when present, then
 /// the reply order. No category at all is unreadable.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_categories(root: &Value) -> Reply<Vec<Category>> {
     match head(root, "BrowseSectionContainer") {
         Head::Expected => {}
@@ -187,7 +170,6 @@ pub fn read_categories(root: &Value) -> Reply<Vec<Category>> {
 }
 
 /// A playlist row from an item's `content.data`; `None` to skip it.
-#[cfg_attr(not(test), allow(dead_code))]
 fn playlist_row(data: &Value) -> Option<Playlist> {
     let id = id_after(text_at(data, "/uri")?, "spotify:playlist:")?;
     let name = text_at(data, "/name")?;
@@ -211,7 +193,6 @@ fn playlist_row(data: &Value) -> Option<Playlist> {
 
 /// An album row from an item's `content.data`; `None` to skip it. An artist entry that
 /// cannot be read is left out whole, so `artists` and `artist_ids` stay the same length.
-#[cfg_attr(not(test), allow(dead_code))]
 fn album_row(data: &Value) -> Option<Album> {
     let id = id_after(text_at(data, "/uri")?, "spotify:album:")?;
     let name = text_at(data, "/name")?;
@@ -238,7 +219,6 @@ fn album_row(data: &Value) -> Option<Album> {
 }
 
 /// What became of one item of a category page.
-#[cfg_attr(not(test), allow(dead_code))]
 enum Read {
     /// A playlist or album row.
     Kept(Box<ShelfItem>),
@@ -249,7 +229,6 @@ enum Read {
     Skipped,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn shelf_item(item: &Value) -> Read {
     let Some(data) = item.pointer("/content/data") else {
         return Read::Skipped;
@@ -265,7 +244,6 @@ fn shelf_item(item: &Value) -> Read {
 
 /// One category page from `/data/browse`. `offset` is the page offset asked; `next_offset` is
 /// Some only for a number above it. Sections without a playlist or album row are left out.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_page(root: &Value, offset: usize) -> Reply<Page> {
     match head(root, "BrowseSectionContainer") {
         Head::Expected => {}
@@ -312,7 +290,6 @@ pub fn read_page(root: &Value, offset: usize) -> Reply<Page> {
 }
 
 /// The uri a shelf row stands for.
-#[cfg_attr(not(test), allow(dead_code))]
 fn item_uri(item: &ShelfItem) -> String {
     match item {
         ShelfItem::Playlist(playlist) => format!("spotify:playlist:{}", playlist.id),
@@ -324,7 +301,6 @@ fn item_uri(item: &ShelfItem) -> String {
 
 /// Shelves of all pages in order: DJ playlist dropped, an item whose uri was taken earlier
 /// (by an earlier shelf or earlier in the same shelf) dropped, a shelf left empty dropped.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn merge_pages(pages: Vec<Page>) -> Vec<Shelf> {
     let dj = format!("spotify:playlist:{DJ_PLAYLIST}");
     let mut taken = HashSet::new();

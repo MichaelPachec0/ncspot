@@ -13,6 +13,7 @@ use ncspot::program_arguments;
 mod activity;
 mod application;
 mod authentication;
+mod browse_api;
 mod cli;
 mod client_id;
 mod command;

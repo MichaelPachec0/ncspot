@@ -484,7 +484,6 @@ pub fn rotate<T>(
 }
 
 /// What a reader made of one answer of a browse operation.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq)]
 pub enum Reply<T> {
     /// The answer holds what was asked for (possibly an empty list).
@@ -499,7 +498,6 @@ pub enum Reply<T> {
 /// `Reply::Unreadable` answer moves on to the next candidate and marks nothing, and only an
 /// HTTP 412 marks a hash bad. An HTTP 400 marks nothing and makes no suspect that [witness]
 /// can later condemn.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn rotate_reply<T>(
     store: &HashStore,
     op: Operation,

@@ -39,7 +39,6 @@ use error::InternalError;
 pub const INTERNAL_API_DEFAULT: bool = true;
 
 /// Distinct failing requests of one operation after which it is given up.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const STRIKES_TO_GIVE_UP: usize = 3;
 
 /// The internal API switches, resolved once at startup.
@@ -282,7 +281,6 @@ impl InternalApi {
 
     /// Record that the request `key` of `op` ended unreadable, refused or denied; returns the
     /// number of distinct keys since the last clear.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn strike(&self, op: hashes::Operation, key: u64) -> usize {
         let mut strikes = self.strikes.lock();
         let keys = strikes.entry(op).or_default();
@@ -291,19 +289,16 @@ impl InternalApi {
     }
 
     /// Forget the strikes of `op`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn clear_strikes(&self, op: hashes::Operation) {
         self.strikes.lock().remove(&op);
     }
 
     /// Give up the related-artists query for the session. True when this call set it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn retire_related(&self) -> bool {
         !self.related_retired.swap(true, Ordering::Relaxed)
     }
 
     /// Whether the related-artists query was given up.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn related_retired(&self) -> bool {
         self.related_retired.load(Ordering::Relaxed)
     }

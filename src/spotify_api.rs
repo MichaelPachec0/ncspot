@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::authentication::DEFAULT_WEB_API_CLIENT_ID;
+use crate::browse_api::{self, Categories, CategoryContent, Internal};
 use crate::events::{Event, EventManager};
 #[cfg(any(test, feature = "harness"))]
 use crate::internal_api::AreaCounts;
@@ -537,7 +538,6 @@ impl WebApi {
 
     /// Give up related artists and tell the UI once with `Event::InternalApiFallback`
     /// (`related artists`, `protocol changed`). Never latches `Area::Metadata`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn give_up_related(&self) {
         if self.internal.retire_related() {
             debug!("internal API related artists given up for the session");
@@ -551,19 +551,16 @@ impl WebApi {
     }
 
     /// Record a failed request of `op`; see [InternalApi::strike].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn strike(&self, op: Operation, key: u64) -> usize {
         self.internal.strike(op, key)
     }
 
     /// Forget the strikes of `op`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn clear_strikes(&self, op: Operation) {
         self.internal.clear_strikes(op);
     }
 
     /// Whether related artists were given up.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn related_retired(&self) -> bool {
         self.internal.related_retired()
     }
@@ -1915,10 +1912,12 @@ impl WebApi {
     }
 
     /// Get artists related to the artist with the given `id`.
+    /// A malformed `id` is an error, not a request.
     pub fn artist_related_artists(&self, id: &str) -> Result<Vec<Artist>, ()> {
+        let artist = ArtistId::from_id(id).map_err(|_| ())?;
         #[allow(deprecated)]
         self.api_with_retry(Route::Restricted, |api| {
-            api.artist_related_artists(ArtistId::from_id(id).unwrap())
+            api.artist_related_artists(artist.clone())
         })
         .map(|fa| fa.iter().map(|a| a.into()).collect())
         .ok_or(())
@@ -1975,6 +1974,55 @@ impl WebApi {
             })
         };
         ApiResult::new(MAX_LIMIT, Arc::new(fetch_page))
+    }
+
+    /// Artists related to `artist_id`: from the internal API, or from the Web API when the
+    /// internal path is not used for this call. `None` when it failed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn related_artists(&self, artist_id: &str) -> Option<Vec<Artist>> {
+        match browse_api::related_with(self, artist_id) {
+            Internal::Data(artists) => Some(artists),
+            Internal::UseWeb => self.artist_related_artists(artist_id).ok(),
+            Internal::Failed => None,
+        }
+    }
+
+    /// The Browse categories: from the internal API, or the Web API's category pages when
+    /// the internal path is not used for this call. `None` when it failed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn browse_categories(&self) -> Option<Categories> {
+        match browse_api::categories_with(self) {
+            Internal::Data(categories) => Some(Categories::Internal(categories)),
+            Internal::UseWeb => {
+                let result = self.categories();
+                (!result.failed()).then_some(Categories::Web(result))
+            }
+            Internal::Failed => None,
+        }
+    }
+
+    /// The content of the category `category_id`: internal shelves, or the Web API's
+    /// category playlists when the internal path is not used for this call. `open()` is asked
+    /// before a second internal page. `None` when it failed or the view was closed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn category_content(
+        &self,
+        category_id: &str,
+        open: &dyn Fn() -> bool,
+    ) -> Option<CategoryContent> {
+        match browse_api::category_with(self, category_id, open)? {
+            Internal::Data(shelves) => Some(CategoryContent::Shelves(shelves)),
+            Internal::UseWeb => {
+                let result = self.category_playlists(category_id);
+                let failed = result.failed();
+                debug!(
+                    "browse: web category playlists for an internal category id: {}",
+                    if failed { "failed" } else { "answered" }
+                );
+                (!failed).then_some(CategoryContent::Web(result))
+            }
+            Internal::Failed => None,
+        }
     }
 
     /// Get details about the logged in user.
@@ -2042,6 +2090,12 @@ mod test {
     use crate::config::Config;
 
     const PERSONAL_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn artist_related_artists_with_a_bad_id_is_an_error() {
+        let api = WebApi::new(&Config::new_for_test());
+        assert!(api.artist_related_artists("not an artist id").is_err());
+    }
 
     #[test]
     fn collection_write_once_needs_a_session_unless_empty() {
