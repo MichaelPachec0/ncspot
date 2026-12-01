@@ -1978,7 +1978,6 @@ impl WebApi {
 
     /// Artists related to `artist_id`: from the internal API, or from the Web API when the
     /// internal path is not used for this call. `None` when it failed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn related_artists(&self, artist_id: &str) -> Option<Vec<Artist>> {
         match browse_api::related_with(self, artist_id) {
             Internal::Data(artists) => Some(artists),
