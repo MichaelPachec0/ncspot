@@ -129,9 +129,12 @@ struct FeedCore {
     /// The current track needs a refresh of its section details.
     want_refresh: bool,
     refreshing: bool,
-    /// Tracks whose refresh result was accepted; never refreshed again.
+    /// Tracks refreshed this session (found, or failed with no retry left); never
+    /// refreshed again.
     refreshed: HashSet<String>,
     retry: AnalysisRetry,
+    /// The retries of a failed refresh, on the same schedule as a failed fetch.
+    refresh_retry: AnalysisRetry,
     fetch: Slot,
     refresh: Slot,
     levels: PitchLevels,
@@ -165,6 +168,7 @@ impl FeedCore {
             refreshing: false,
             refreshed: HashSet::new(),
             retry: AnalysisRetry::default(),
+            refresh_retry: AnalysisRetry::default(),
             fetch: Slot::default(),
             refresh: Slot::default(),
             levels: PitchLevels::default(),
@@ -222,6 +226,7 @@ impl FeedCore {
     fn change_item(&mut self, item: &Item) {
         self.item = Some(item.clone());
         self.retry.reset();
+        self.refresh_retry.reset();
         self.want_refresh = false;
         self.refreshing = false;
         match item {
@@ -259,6 +264,9 @@ impl FeedCore {
 
         if self.retry.due(at) {
             self.want_fetch = true;
+        }
+        if self.refresh_retry.due(at) {
+            self.want_refresh = true;
         }
         if self
             .current_id()
@@ -341,10 +349,20 @@ impl FeedCore {
                 // A fetch after a return to this track may have asked for one more refresh;
                 // this result answers it.
                 self.want_refresh = false;
-                self.refreshed.insert(done.id);
-                self.refreshing = false;
-                if let Lookup::Found(a) = result {
-                    self.status = PitchStatus::Ready(Arc::new(a));
+                match result {
+                    Lookup::Found(a) => {
+                        self.refresh_retry.reset();
+                        self.refreshed.insert(done.id);
+                        self.refreshing = false;
+                        self.status = PitchStatus::Ready(Arc::new(a));
+                    }
+                    // `refreshing` stays set while a retry is scheduled.
+                    Lookup::Missing | Lookup::Failed => {
+                        if !self.refresh_retry.failed(at) {
+                            self.refreshed.insert(done.id);
+                            self.refreshing = false;
+                        }
+                    }
                 }
             }
         }
@@ -358,7 +376,7 @@ impl FeedCore {
     }
 
     /// Whether the thread may stop ticking at `at`: no draw for 500 ms, no fetch waiting to
-    /// start (for a free slot or for the sources) and no retry due.
+    /// start (for a free slot or for the sources) and no fetch or refresh retry due.
     fn should_park(&self, at: Instant) -> bool {
         self.last_drawn
             .is_none_or(|drawn| at.saturating_duration_since(drawn) >= PARK_AFTER)
@@ -372,9 +390,13 @@ impl FeedCore {
         self.want_fetch && self.current_id().is_some()
     }
 
-    /// When a parked thread must tick again without a draw: the time of the scheduled retry.
+    /// When a parked thread must tick again without a draw: the earliest scheduled retry
+    /// of a fetch or a refresh.
     fn wake_at(&self) -> Option<Instant> {
-        self.retry.at
+        match (self.retry.at, self.refresh_retry.at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn state(&self) -> PitchState {
@@ -1076,6 +1098,75 @@ mod tests {
             at += TICK;
             assert!(core.tick(&t1, at, true).start.is_none(), "a second refresh");
         }
+    }
+
+    /// A core on "t1" whose fetch found an unchecked analysis and whose refresh started,
+    /// with its refresh seq.
+    fn refreshing_core(t1: &Now) -> (FeedCore, Instant, u64) {
+        let t0 = Instant::now();
+        let mut core = FeedCore::new();
+        let unchecked = AudioAnalysis {
+            sections_checked: false,
+            ..loud()
+        };
+        let (_, seq, _) = core.tick(t1, t0, true).start.unwrap();
+        core.on_done(done(Kind::Fetch, seq, "t1", Lookup::Found(unchecked)), t0);
+        let (kind, rseq, _) = core.tick(t1, t0, true).start.expect("a refresh");
+        assert_eq!(kind, Kind::Refresh);
+        (core, t0, rseq)
+    }
+
+    #[test]
+    fn feed_retries_failed_refresh() {
+        let t1 = track("t1", Play::Playing, 0.5);
+        let (mut core, t0, mut seq) = refreshing_core(&t1);
+        let mut failed_at = t0 + ms(100);
+        for attempt in 1..=3u32 {
+            core.on_done(done(Kind::Refresh, seq, "t1", Lookup::Failed), failed_at);
+            assert!(
+                core.state().refreshing,
+                "refreshing cleared after {attempt}"
+            );
+            assert!(is_ready(&core.state().status));
+            let delay = Duration::from_secs(5) * attempt;
+            let early = core.tick(&t1, failed_at + delay - ms(1), true);
+            assert!(
+                early.start.is_none(),
+                "refresh retry {attempt} started early"
+            );
+            let tick = core.tick(&t1, failed_at + delay, true);
+            let (kind, next, id) = tick.start.expect("the refresh retry starts");
+            assert_eq!((kind, id.as_str()), (Kind::Refresh, "t1"));
+            assert!(next > seq);
+            seq = next;
+            failed_at += delay + ms(100);
+        }
+        core.on_done(done(Kind::Refresh, seq, "t1", Lookup::Failed), failed_at);
+        assert!(!core.state().refreshing);
+        assert!(is_ready(&core.state().status));
+        assert_eq!(core.wake_at(), None);
+        let mut at = failed_at;
+        while at < failed_at + Duration::from_secs(60) {
+            at += ms(500);
+            assert!(core.tick(&t1, at, true).start.is_none());
+        }
+    }
+
+    #[test]
+    fn feed_refresh_retry_wakes_parked_feed() {
+        let t1 = track("t1", Play::Paused, 0.5);
+        let (mut core, t0, seq) = refreshing_core(&t1);
+        assert_eq!(core.wake_at(), None);
+        let failed_at = t0 + ms(100);
+        core.on_done(done(Kind::Refresh, seq, "t1", Lookup::Failed), failed_at);
+        let retry_at = failed_at + Duration::from_secs(5);
+        assert_eq!(core.wake_at(), Some(retry_at));
+        // Never drawn: parked before the retry time, awake from it on.
+        assert!(core.should_park(retry_at - ms(1)));
+        assert!(!core.should_park(retry_at));
+        let (kind, _, _) = core.tick(&t1, retry_at, true).start.expect("the retry");
+        assert_eq!(kind, Kind::Refresh);
+        assert_eq!(core.wake_at(), None);
     }
 
     #[test]
