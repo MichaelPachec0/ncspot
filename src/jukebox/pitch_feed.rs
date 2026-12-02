@@ -24,6 +24,8 @@ const TICK: Duration = Duration::from_millis(33);
 const KEEP_ALIVE: Duration = Duration::from_millis(250);
 /// Without a draw for this long the view is hidden or idle and the thread parks.
 const PARK_AFTER: Duration = Duration::from_millis(500);
+/// While a fetch waits for the sources, the thread checks them this often.
+const SOURCES_POLL: Duration = Duration::from_secs(1);
 /// A level change larger than this asks for a redraw.
 const LEVEL_EPSILON: f32 = 1.0 / 1000.0;
 
@@ -138,7 +140,8 @@ struct FeedCore {
     last_tick: Option<Instant>,
     /// Set by a draw, taken by a trigger.
     drawn: bool,
-    last_drawn: Instant,
+    /// The last draw; `None` before the first, which counts as long ago.
+    last_drawn: Option<Instant>,
     last_trigger: Option<Instant>,
     /// Something shown changed since the last trigger.
     dirty: bool,
@@ -149,8 +152,9 @@ struct FeedCore {
 }
 
 impl FeedCore {
-    /// A core created at `at`, which counts as a draw so the first state is shown.
-    fn new(at: Instant) -> Self {
+    /// A parked core: a Pitch view that was never opened costs nothing. The drawn flag is
+    /// set, so the first tick after the first draw shows its state.
+    fn new() -> Self {
         let mut core = Self {
             item: None,
             play: Play::Stopped,
@@ -168,7 +172,7 @@ impl FeedCore {
             width: 0,
             last_tick: None,
             drawn: true,
-            last_drawn: at,
+            last_drawn: None,
             last_trigger: None,
             dirty: true,
             seen: PitchState {
@@ -339,15 +343,22 @@ impl FeedCore {
     fn drawn(&mut self, width: usize, at: Instant) {
         self.drawn = true;
         self.width = width;
-        self.last_drawn = at;
+        self.last_drawn = Some(at);
     }
 
     /// Whether the thread may stop ticking at `at`: no draw for 500 ms, no fetch waiting to
     /// start (for a free slot or for the sources) and no retry due.
     fn should_park(&self, at: Instant) -> bool {
-        at.saturating_duration_since(self.last_drawn) >= PARK_AFTER
+        self.last_drawn
+            .is_none_or(|drawn| at.saturating_duration_since(drawn) >= PARK_AFTER)
             && !self.want_fetch
             && self.wake_at().is_none_or(|wake| wake > at)
+    }
+
+    /// Whether a fetch for the current track waits to start; while the sources are not
+    /// ready the thread checks them every [SOURCES_POLL] instead of every tick.
+    fn fetch_wanted(&self) -> bool {
+        self.want_fetch && self.current_id().is_some()
     }
 
     /// When a parked thread must tick again without a draw: the time of the scheduled retry.
@@ -379,6 +390,8 @@ struct Shared {
     inbox: Vec<Done>,
     /// The [PitchFeed] is gone; the thread ends.
     closed: bool,
+    /// A draw since the thread last looked; it ticks at once.
+    poked: bool,
 }
 
 struct Inner {
@@ -452,7 +465,7 @@ impl PitchFeed {
         order: Box<dyn Fn() -> Vec<String> + Send + Sync>,
         trigger: Box<dyn Fn() + Send>,
     ) -> Arc<Self> {
-        Self::spawn_core(FeedCore::new(Instant::now()), now, analysis, order, trigger)
+        Self::spawn_core(FeedCore::new(), now, analysis, order, trigger)
     }
 
     /// [Self::spawn] running `core`, which tests prepare (a short retry delay).
@@ -469,6 +482,7 @@ impl PitchFeed {
                 core,
                 inbox: Vec::new(),
                 closed: false,
+                poked: false,
             }),
             wake: Condvar::new(),
             published: RwLock::new(state),
@@ -488,7 +502,11 @@ impl PitchFeed {
 
     /// The view drew the feed at `width` columns.
     pub fn note_drawn(&self, width: usize) {
-        self.inner.shared.lock().core.drawn(width, Instant::now());
+        {
+            let mut shared = self.inner.shared.lock();
+            shared.core.drawn(width, Instant::now());
+            shared.poked = true;
+        }
         self.inner.wake.notify_all();
     }
 
@@ -508,27 +526,41 @@ fn run(
     order: &Order,
     trigger: &dyn Fn(),
 ) {
+    // Whether the sources were ready at the last tick; true before the first.
+    let mut ready = true;
     loop {
         let inbox = {
             let mut shared = inner.shared.lock();
-            while !shared.closed
-                && shared.inbox.is_empty()
-                && shared.core.should_park(Instant::now())
-            {
-                match shared.core.wake_at() {
-                    Some(wake) => {
-                        inner.wake.wait_until(&mut shared, wake);
+            // A fetch waiting for the sources checks them slowly, not every tick.
+            let slow_until =
+                (!ready && shared.core.fetch_wanted()).then(|| Instant::now() + SOURCES_POLL);
+            loop {
+                if shared.closed {
+                    return;
+                }
+                if !shared.inbox.is_empty() || std::mem::take(&mut shared.poked) {
+                    break;
+                }
+                let at = Instant::now();
+                let until = if shared.core.should_park(at) {
+                    shared.core.wake_at()
+                } else {
+                    match slow_until {
+                        Some(until) if until > at => Some(until),
+                        _ => break,
+                    }
+                };
+                match until {
+                    Some(until) => {
+                        inner.wake.wait_until(&mut shared, until);
                     }
                     None => inner.wake.wait(&mut shared),
                 }
             }
-            if shared.closed {
-                return;
-            }
             std::mem::take(&mut shared.inbox)
         };
         let playing = now();
-        let ready = analysis.sources_ready(&order());
+        ready = analysis.sources_ready(&order());
         let tick = {
             let mut shared = inner.shared.lock();
             let at = Instant::now();
@@ -677,7 +709,7 @@ mod tests {
     /// A core that has seen "t1" and accepted `a` for it, ticked once at `t0`.
     fn ready_core(a: AudioAnalysis, now: &Now) -> (FeedCore, Instant) {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let tick = core.tick(now, t0, true);
         let (_, seq, _) = tick.start.expect("a fetch starts");
         core.on_done(done(Kind::Fetch, seq, "t1", Lookup::Found(a)), t0);
@@ -687,7 +719,7 @@ mod tests {
     #[test]
     fn feed_starts_lookup_on_new_track() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let tick = core.tick(&track("t1", Play::Playing, 0.0), t0, true);
         let (kind, _, id) = tick.start.expect("a fetch starts");
         assert_eq!(kind, Kind::Fetch);
@@ -720,7 +752,7 @@ mod tests {
     #[test]
     fn feed_status_change_triggers() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let now = track("t1", Play::Playing, 0.0);
         let tick = core.tick(&now, t0, true);
         assert!(tick.trigger);
@@ -855,7 +887,7 @@ mod tests {
     #[test]
     fn feed_waits_for_sources_ready() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let now = track("t1", Play::Playing, 0.0);
         let tick = core.tick(&now, t0, false);
         assert!(tick.start.is_none());
@@ -868,7 +900,7 @@ mod tests {
     #[test]
     fn feed_retries_failed_lookups() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let now = track("t1", Play::Playing, 0.0);
         let (_, mut seq, _) = core.tick(&now, t0, true).start.unwrap();
         let mut failed_at = t0 + ms(100);
@@ -897,7 +929,7 @@ mod tests {
     #[test]
     fn feed_one_fetch_at_a_time() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let (_, seq, id) = core
             .tick(&track("t1", Play::Playing, 0.0), t0, true)
             .start
@@ -923,7 +955,7 @@ mod tests {
     #[test]
     fn feed_drops_stale_results() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let t1 = track("t1", Play::Playing, 0.0);
         let t2 = track("t2", Play::Playing, 0.0);
         let mut at = t0;
@@ -953,7 +985,7 @@ mod tests {
     #[test]
     fn feed_refreshes_unchecked_once() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let t1 = track("t1", Play::Playing, 0.5);
         let t2 = track("t2", Play::Playing, 0.5);
         let unchecked = AudioAnalysis {
@@ -1022,7 +1054,8 @@ mod tests {
     #[test]
     fn feed_does_not_park_while_fetch_wanted() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
+        core.drawn(80, t0);
         let now = track("t1", Play::Paused, 0.0);
         let mut at = t0;
         while at < t0 + ms(600) {
@@ -1049,7 +1082,7 @@ mod tests {
     #[test]
     fn feed_wake_at_follows_retry() {
         let t0 = Instant::now();
-        let mut core = FeedCore::new(t0);
+        let mut core = FeedCore::new();
         let now = track("t1", Play::Paused, 0.0);
         assert_eq!(core.wake_at(), None);
         let (_, seq, _) = core.tick(&now, t0, true).start.unwrap();
@@ -1064,29 +1097,63 @@ mod tests {
         assert_eq!(core.wake_at(), None);
     }
 
+    #[test]
+    fn feed_starts_parked() {
+        let t0 = Instant::now();
+        let core = FeedCore::new();
+        // Parked from the start: the thread does not tick, so no track is seen and no
+        // lookup is wanted until a draw.
+        assert!(core.should_park(t0));
+        assert_eq!(core.wake_at(), None);
+        assert!(!core.want_fetch);
+        assert_eq!(core.state().status, PitchStatus::NotPlaying);
+        // The first draw wakes it, and its first tick starts the lookup and triggers.
+        let mut core = core;
+        core.drawn(80, t0);
+        assert!(!core.should_park(t0));
+        let tick = core.tick(&track("t1", Play::Playing, 0.0), t0, true);
+        assert!(tick.start.is_some());
+        assert!(tick.trigger);
+    }
+
     // Thread tests.
 
     struct Rig {
         now: Arc<Mutex<Now>>,
         triggers: Arc<AtomicUsize>,
+        /// Calls of the feed's `now`, one per tick.
+        ticks: Arc<AtomicUsize>,
         feed: Arc<PitchFeed>,
     }
 
     fn rig(mgr: AnalysisManager, start: Now) -> Rig {
-        rig_with(mgr, start, &["gate"], FeedCore::new(Instant::now()))
+        rig_with(mgr, start, &["gate"], FeedCore::new())
     }
 
-    /// A feed over `mgr` with the source order `order`, running `core`.
+    /// A feed over `mgr` with the source order `order`, running `core`, drawn once as the
+    /// view does when it opens.
     fn rig_with(mgr: AnalysisManager, start: Now, order: &[&str], core: FeedCore) -> Rig {
+        let rig = hidden_rig(mgr, start, order, core);
+        rig.feed.note_drawn(80);
+        rig
+    }
+
+    /// [rig_with] without the first draw: the Pitch view was never opened.
+    fn hidden_rig(mgr: AnalysisManager, start: Now, order: &[&str], core: FeedCore) -> Rig {
         let now = Arc::new(Mutex::new(start));
         let triggers = Arc::new(AtomicUsize::new(0));
+        let ticks = Arc::new(AtomicUsize::new(0));
         let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
         let feed = {
             let now = now.clone();
             let triggers = triggers.clone();
+            let ticks = ticks.clone();
             PitchFeed::spawn_core(
                 core,
-                Box::new(move || now.lock().clone()),
+                Box::new(move || {
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                    now.lock().clone()
+                }),
                 Arc::new(mgr),
                 Box::new(move || order.clone()),
                 Box::new(move || {
@@ -1097,6 +1164,7 @@ mod tests {
         Rig {
             now,
             triggers,
+            ticks,
             feed,
         }
     }
@@ -1194,7 +1262,7 @@ mod tests {
         late_on.store(false, Ordering::SeqCst);
         let mgr =
             test_support::manager_over("pitch-feed-retry", vec![Box::new(failing), Box::new(late)]);
-        let mut core = FeedCore::new(Instant::now());
+        let mut core = FeedCore::new();
         core.retry.delay = ms(1500);
         let rig = rig_with(mgr, track("t1", Play::Paused, 0.5), &["a", "b"], core);
         a_calls.entered.recv_timeout(WAIT).expect("the first fetch");
@@ -1209,5 +1277,50 @@ mod tests {
         let before = rig.count();
         let retried = rig.draw_until(before, WAIT, |r| is_ready(&r.feed.state().status));
         assert!(retried, "status {:?}", rig.feed.state().status);
+    }
+
+    #[test]
+    fn thread_hidden_feed_makes_no_lookup() {
+        let gate = Gate::new("gate", Answer::Analysis(loud()));
+        let calls = gate.calls.clone();
+        let mgr = test_support::manager_over("pitch-feed-hidden", vec![Box::new(gate)]);
+        let rig = hidden_rig(
+            mgr,
+            track("t1", Play::Playing, 0.5),
+            &["gate"],
+            FeedCore::new(),
+        );
+        std::thread::sleep(ms(300));
+        assert_eq!(rig.ticks.load(Ordering::SeqCst), 0, "a hidden feed ticked");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "a hidden feed looked up");
+        assert_eq!(rig.count(), 0);
+        rig.feed.note_drawn(80);
+        assert!(rig.draw_until(0, WAIT, |r| is_ready(&r.feed.state().status)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn feed_waits_slowly_while_sources_not_ready() {
+        let gate = Gate::new("gate", Answer::Analysis(loud()));
+        let on = gate.enabled.clone();
+        on.store(false, Ordering::SeqCst);
+        let mgr = test_support::manager_over("pitch-feed-slow", vec![Box::new(gate)]);
+        let rig = rig(mgr, track("t1", Play::Paused, 0.5));
+        // Let the first tick see the track and the sources not ready, then stop drawing.
+        std::thread::sleep(ms(100));
+        assert_eq!(rig.feed.state().status, PitchStatus::Loading);
+        let before = rig.ticks.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(2));
+        let ticks = rig.ticks.load(Ordering::SeqCst) - before;
+        assert!(
+            ticks <= 4,
+            "{ticks} ticks in 2 s while the sources are not ready"
+        );
+        assert!(ticks >= 1, "no check of the sources in 2 s");
+        // A draw still wakes it at once, and it fetches once the sources are ready.
+        on.store(true, Ordering::SeqCst);
+        let seen = rig.count();
+        rig.feed.note_drawn(80);
+        assert!(rig.draw_until(seen, WAIT, |r| is_ready(&r.feed.state().status)));
     }
 }
