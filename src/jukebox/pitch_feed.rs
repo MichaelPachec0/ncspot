@@ -342,8 +342,17 @@ impl FeedCore {
         self.last_drawn = at;
     }
 
+    /// Whether the thread may stop ticking at `at`: no draw for 500 ms, no fetch waiting to
+    /// start (for a free slot or for the sources) and no retry due.
     fn should_park(&self, at: Instant) -> bool {
         at.saturating_duration_since(self.last_drawn) >= PARK_AFTER
+            && !self.want_fetch
+            && self.wake_at().is_none_or(|wake| wake > at)
+    }
+
+    /// When a parked thread must tick again without a draw: the time of the scheduled retry.
+    fn wake_at(&self) -> Option<Instant> {
+        self.retry.at
     }
 
     fn state(&self) -> PitchState {
@@ -421,16 +430,18 @@ impl PitchFeed {
                 position_s: spotify.get_current_progress().as_secs_f64(),
             }
         };
-        let order = cfg
-            .values()
-            .jukebox
-            .clone()
-            .unwrap_or_default()
-            .analysis_source_order();
+        // Read on every use, as the jukebox driver does, so a config reload applies.
+        let order = move || {
+            cfg.values()
+                .jukebox
+                .clone()
+                .unwrap_or_default()
+                .analysis_source_order()
+        };
         Self::spawn(
             Box::new(now),
             analysis,
-            order,
+            Box::new(order),
             Box::new(move || events.trigger()),
         )
     }
@@ -438,10 +449,20 @@ impl PitchFeed {
     fn spawn(
         now: Box<dyn Fn() -> Now + Send>,
         analysis: Arc<AnalysisManager>,
-        order: Vec<String>,
+        order: Box<dyn Fn() -> Vec<String> + Send + Sync>,
         trigger: Box<dyn Fn() + Send>,
     ) -> Arc<Self> {
-        let core = FeedCore::new(Instant::now());
+        Self::spawn_core(FeedCore::new(Instant::now()), now, analysis, order, trigger)
+    }
+
+    /// [Self::spawn] running `core`, which tests prepare (a short retry delay).
+    fn spawn_core(
+        core: FeedCore,
+        now: Box<dyn Fn() -> Now + Send>,
+        analysis: Arc<AnalysisManager>,
+        order: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+        trigger: Box<dyn Fn() + Send>,
+    ) -> Arc<Self> {
         let state = core.state();
         let inner = Arc::new(Inner {
             shared: Mutex::new(Shared {
@@ -455,7 +476,7 @@ impl PitchFeed {
         let feed = Arc::new(Self {
             inner: inner.clone(),
         });
-        let order = Arc::new(order);
+        let order: Order = Arc::from(order);
         let spawned = std::thread::Builder::new()
             .name("pitch-feed".into())
             .spawn(move || run(&inner, &*now, &analysis, &order, &*trigger));
@@ -476,12 +497,15 @@ impl PitchFeed {
     }
 }
 
+/// The source order, read on every use.
+type Order = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// The loop of the feed thread, until the [PitchFeed] is dropped.
 fn run(
     inner: &Arc<Inner>,
     now: &dyn Fn() -> Now,
     analysis: &Arc<AnalysisManager>,
-    order: &Arc<Vec<String>>,
+    order: &Order,
     trigger: &dyn Fn(),
 ) {
     loop {
@@ -491,7 +515,12 @@ fn run(
                 && shared.inbox.is_empty()
                 && shared.core.should_park(Instant::now())
             {
-                inner.wake.wait(&mut shared);
+                match shared.core.wake_at() {
+                    Some(wake) => {
+                        inner.wake.wait_until(&mut shared, wake);
+                    }
+                    None => inner.wake.wait(&mut shared),
+                }
             }
             if shared.closed {
                 return;
@@ -499,7 +528,7 @@ fn run(
             std::mem::take(&mut shared.inbox)
         };
         let playing = now();
-        let ready = analysis.sources_ready(order);
+        let ready = analysis.sources_ready(&order());
         let tick = {
             let mut shared = inner.shared.lock();
             let at = Instant::now();
@@ -525,7 +554,7 @@ fn run(
 fn start_lookup(
     inner: &Arc<Inner>,
     analysis: &Arc<AnalysisManager>,
-    order: &Arc<Vec<String>>,
+    order: &Order,
     kind: Kind,
     seq: u64,
     id: String,
@@ -537,9 +566,12 @@ fn start_lookup(
     let spawned = std::thread::Builder::new()
         .name("pitch-lookup".into())
         .spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| match kind {
-                Kind::Fetch => analysis.fetch(&order, &lookup_id),
-                Kind::Refresh => analysis.refresh(&order, &lookup_id),
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let order = order();
+                match kind {
+                    Kind::Fetch => analysis.fetch(&order, &lookup_id),
+                    Kind::Refresh => analysis.refresh(&order, &lookup_id),
+                }
             }))
             .unwrap_or(Lookup::Failed);
             post(
@@ -987,6 +1019,51 @@ mod tests {
         assert!(is_ready(&core.state().status));
     }
 
+    #[test]
+    fn feed_does_not_park_while_fetch_wanted() {
+        let t0 = Instant::now();
+        let mut core = FeedCore::new(t0);
+        let now = track("t1", Play::Paused, 0.0);
+        let mut at = t0;
+        while at < t0 + ms(600) {
+            at += TICK;
+            assert!(core.tick(&now, at, false).start.is_none());
+        }
+        assert_eq!(core.state().status, PitchStatus::Loading);
+        assert!(
+            !core.should_park(at),
+            "parked while the fetch waits for the sources"
+        );
+        // A fetch slot in use with a newer track pending also keeps the feed awake.
+        let (_, _, id) = core.tick(&now, at, true).start.unwrap();
+        assert_eq!(id, "t1");
+        assert!(
+            core.should_park(at),
+            "a running fetch alone does not keep it awake"
+        );
+        let t2 = track("t2", Play::Paused, 0.0);
+        assert!(core.tick(&t2, at + TICK, true).start.is_none());
+        assert!(!core.should_park(at + TICK));
+    }
+
+    #[test]
+    fn feed_wake_at_follows_retry() {
+        let t0 = Instant::now();
+        let mut core = FeedCore::new(t0);
+        let now = track("t1", Play::Paused, 0.0);
+        assert_eq!(core.wake_at(), None);
+        let (_, seq, _) = core.tick(&now, t0, true).start.unwrap();
+        let failed_at = t0 + ms(100);
+        core.on_done(done(Kind::Fetch, seq, "t1", Lookup::Failed), failed_at);
+        let retry_at = failed_at + Duration::from_secs(5);
+        assert_eq!(core.wake_at(), Some(retry_at));
+        // Parked before the retry time, awake from it on.
+        assert!(core.should_park(retry_at - ms(1)));
+        assert!(!core.should_park(retry_at));
+        assert!(core.tick(&now, retry_at, true).start.is_some());
+        assert_eq!(core.wake_at(), None);
+    }
+
     // Thread tests.
 
     struct Rig {
@@ -996,15 +1073,22 @@ mod tests {
     }
 
     fn rig(mgr: AnalysisManager, start: Now) -> Rig {
+        rig_with(mgr, start, &["gate"], FeedCore::new(Instant::now()))
+    }
+
+    /// A feed over `mgr` with the source order `order`, running `core`.
+    fn rig_with(mgr: AnalysisManager, start: Now, order: &[&str], core: FeedCore) -> Rig {
         let now = Arc::new(Mutex::new(start));
         let triggers = Arc::new(AtomicUsize::new(0));
+        let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
         let feed = {
             let now = now.clone();
             let triggers = triggers.clone();
-            PitchFeed::spawn(
+            PitchFeed::spawn_core(
+                core,
                 Box::new(move || now.lock().clone()),
                 Arc::new(mgr),
-                vec!["gate".into()],
+                Box::new(move || order.clone()),
                 Box::new(move || {
                     triggers.fetch_add(1, Ordering::SeqCst);
                 }),
@@ -1092,5 +1176,29 @@ mod tests {
             rig.count(),
             rig.feed.state().levels[0]
         );
+    }
+
+    #[test]
+    fn thread_retries_while_parked_and_paused() {
+        // "a" always fails; "b" answers once it is switched on, after the first failure.
+        let failing = Gate::new("a", Answer::Error);
+        let calls = failing.calls.clone();
+        let late = Gate::new("b", Answer::Analysis(loud()));
+        let late_on = late.enabled.clone();
+        late_on.store(false, Ordering::SeqCst);
+        let mgr =
+            test_support::manager_over("pitch-feed-retry", vec![Box::new(failing), Box::new(late)]);
+        let mut core = FeedCore::new(Instant::now());
+        core.retry.delay = ms(1500);
+        let rig = rig_with(mgr, track("t1", Play::Paused, 0.5), &["a", "b"], core);
+        assert!(rig.draw_until(WAIT, |r| r.feed.state().status == PitchStatus::Failed));
+        late_on.store(true, Ordering::SeqCst);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Keep drawing after each trigger: paused on `Failed` nothing triggers, so the feed
+        // parks about 500 ms after the last draw, well before the retry is due.
+        let retried = rig.draw_until(WAIT, |r| {
+            calls.load(Ordering::SeqCst) >= 2 && is_ready(&r.feed.state().status)
+        });
+        assert!(retried, "status {:?}", rig.feed.state().status);
     }
 }

@@ -40,16 +40,29 @@ const ANALYSIS_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_ANALYSIS_RETRIES: u32 = 3;
 
 /// When to look up the analysis of the current track again after a failed lookup.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct AnalysisRetry {
     attempts: u32,
     at: Option<Instant>,
+    /// The delay before the first retry; `ANALYSIS_RETRY_DELAY` except in tests.
+    delay: Duration,
+}
+
+impl Default for AnalysisRetry {
+    fn default() -> Self {
+        Self {
+            attempts: 0,
+            at: None,
+            delay: ANALYSIS_RETRY_DELAY,
+        }
+    }
 }
 
 impl AnalysisRetry {
-    /// Start over, for a new track.
+    /// Start over, for a new track. The delay is kept.
     fn reset(&mut self) {
-        *self = Self::default();
+        self.attempts = 0;
+        self.at = None;
     }
 
     /// Record a failed lookup at `now` and schedule the next one. False once the retries are
@@ -60,7 +73,7 @@ impl AnalysisRetry {
             return false;
         }
         self.attempts += 1;
-        self.at = Some(now + ANALYSIS_RETRY_DELAY * self.attempts);
+        self.at = Some(now + self.delay * self.attempts);
         true
     }
 
