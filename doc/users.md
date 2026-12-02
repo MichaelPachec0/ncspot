@@ -214,7 +214,7 @@ beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer wi
 | <kbd>h</kbd> / <kbd>←</kbd> | Move the beat cursor left.                                     |
 | <kbd>l</kbd> / <kbd>→</kbd> | Move the beat cursor right.                                    |
 | <kbd>Enter</kbd>             | Seek to the selected beat.                                     |
-| <kbd>v</kbd>                 | Cycle the layout (linear track → radial ring → split panel).  |
+| <kbd>v</kbd>                 | Cycle the layout (linear track → radial ring → split panel → pitch). |
 | <kbd>b</kbd>                 | Toggle "bounce" (repeat the current section).                 |
 | <kbd>i</kbd>                 | Toggle endless mode.                                           |
 | <kbd>g</kbd>                 | Toggle the graphics backend (image vs ASCII), if compiled in. |
@@ -234,6 +234,9 @@ graphics` (default `true` when the feature is compiled). On kitty the image is t
 PNG and replaced in place with a transparent background, so it blends with the terminal and
 stays cheap even at high `graphics_max_px`; on sixel/iTerm2 it uses your theme's background
 colour (falling back to black for the default `TerminalDefault`).
+
+The Pitch layout is text only. It shows the twelve pitch classes and the tempo, key and time
+signature of the current section, and it works with the jukebox off.
 
 Press <kbd>s</kbd> or run `:jukeboxsongsettings` to open the per-song settings menu, which
 lets you save dial overrides for the current track (as a full snapshot or a diff from the

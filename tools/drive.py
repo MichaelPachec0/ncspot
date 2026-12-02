@@ -1303,9 +1303,31 @@ def sc_related(inst, args):
     expect(m["fallback"] == 0 and m["web"] == 0, "no fallback and no Web API call", m)
 
 
+def sc_pitch(inst, args):
+    """The jukebox Pitch view, with the jukebox off, ends in a ready state once the pitch
+    analysis lookup has answered. The state is a note: ready_no_info means no tempo or key."""
+    sc_play_start(inst, args)
+    inst.send("focus jukebox")
+    for _ in range(3):
+        inst.send("jukeboxview")
+    deadline = time.monotonic() + 30
+    state = None
+    while True:
+        d = inst.dump()
+        state = d.get("state") if d.get("view") == "jukebox" else None
+        if state in ("ready", "ready_no_info"):
+            break
+        if time.monotonic() > deadline:
+            raise Fail(f"the pitch view never became ready: view {d.get('view')}, state {state}")
+        time.sleep(0.5)
+    print(f"  note     pitch info line: {'tempo' if state == 'ready' else 'none'}")
+    inst.send("stop")
+
+
 # Scenarios that run only when named: each launches one login that asks Spotify for radio,
-# Browse or related artists, so a bare run (with or without --play) leaves them out.
-EXPLICIT_ONLY = {"radio", "radio_area_off", "browse", "browse_area_off", "related"}
+# Browse, related artists or the pitch analysis, so a bare run (with or without --play)
+# leaves them out.
+EXPLICIT_ONLY = {"radio", "radio_area_off", "browse", "browse_area_off", "related", "pitch"}
 
 
 def default_names(play):
@@ -1348,6 +1370,7 @@ SCENARIOS = {
     "browse": ({}, sc_browse, False),
     "browse_area_off": ({"internal_api_areas": {"browse": False}}, sc_browse_area_off, False),
     "related": ({}, sc_related, False),
+    "pitch": ({}, sc_pitch, True),
 }
 
 
