@@ -260,6 +260,14 @@ impl FeedCore {
         if self.retry.due(at) {
             self.want_fetch = true;
         }
+        if self
+            .current_id()
+            .is_some_and(|id| self.refreshed.contains(id))
+        {
+            // Refreshed once already this session: never again.
+            self.want_refresh = false;
+            self.refreshing = false;
+        }
         let mut start = None;
         if ready && self.current_id().is_some() {
             if self.want_fetch && !self.fetch.running {
@@ -330,6 +338,9 @@ impl FeedCore {
                 };
             }
             (Kind::Refresh, result) => {
+                // A fetch after a return to this track may have asked for one more refresh;
+                // this result answers it.
+                self.want_refresh = false;
                 self.refreshed.insert(done.id);
                 self.refreshing = false;
                 if let Lookup::Found(a) = result {
@@ -1025,6 +1036,45 @@ mod tests {
         for _ in 0..10 {
             at += TICK;
             assert!(core.tick(&t1, at, true).start.is_none());
+        }
+    }
+
+    #[test]
+    fn feed_no_second_refresh_after_return() {
+        let t0 = Instant::now();
+        let mut core = FeedCore::new();
+        let t1 = track("t1", Play::Playing, 0.5);
+        let t2 = track("t2", Play::Playing, 0.5);
+        let unchecked = AudioAnalysis {
+            sections_checked: false,
+            ..loud()
+        };
+        let mut at = t0;
+        let (_, seq, _) = core.tick(&t1, at, true).start.unwrap();
+        core.on_done(
+            done(Kind::Fetch, seq, "t1", Lookup::Found(unchecked.clone())),
+            at,
+        );
+        at += TICK;
+        let (kind, rseq, _) = core.tick(&t1, at, true).start.expect("a refresh");
+        assert_eq!(kind, Kind::Refresh);
+        // t1 -> t2 -> t1 while the refresh of t1 still runs.
+        at += TICK;
+        let (_, seq, _) = core.tick(&t2, at, true).start.unwrap();
+        core.on_done(done(Kind::Fetch, seq, "t2", Lookup::Found(loud())), at);
+        at += TICK;
+        let (kind, seq, _) = core.tick(&t1, at, true).start.unwrap();
+        assert_eq!(kind, Kind::Fetch);
+        core.on_done(done(Kind::Fetch, seq, "t1", Lookup::Found(unchecked)), at);
+        assert!(core.state().refreshing);
+        at += TICK;
+        assert!(core.tick(&t1, at, true).start.is_none(), "the slot is busy");
+        // The first refresh ends and is accepted for the current t1.
+        core.on_done(done(Kind::Refresh, rseq, "t1", Lookup::Found(loud())), at);
+        assert!(!core.state().refreshing);
+        for _ in 0..10 {
+            at += TICK;
+            assert!(core.tick(&t1, at, true).start.is_none(), "a second refresh");
         }
     }
 
