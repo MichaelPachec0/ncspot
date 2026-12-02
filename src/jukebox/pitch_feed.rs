@@ -1106,11 +1106,16 @@ mod tests {
             self.triggers.load(Ordering::SeqCst)
         }
 
-        /// Act as the UI for up to `limit`: draw once after each trigger. True as soon as
-        /// `done` holds.
-        fn draw_until(&self, limit: Duration, mut done: impl FnMut(&Self) -> bool) -> bool {
+        /// Act as the UI for up to `limit`: draw once after each trigger past `seen`, a
+        /// trigger count the caller read before its last draw, so a trigger that the draw
+        /// caused before this call is still answered. True as soon as `done` holds.
+        fn draw_until(
+            &self,
+            mut seen: usize,
+            limit: Duration,
+            mut done: impl FnMut(&Self) -> bool,
+        ) -> bool {
             let deadline = Instant::now() + limit;
-            let mut seen = self.count();
             while Instant::now() < deadline {
                 if done(self) {
                     return true;
@@ -1136,12 +1141,12 @@ mod tests {
             .recv_timeout(WAIT)
             .expect("the fetch reaches the source");
         // The first trigger shows `Loading`; the UI draws it once.
-        assert!(rig.draw_until(WAIT, |r| r.count() >= 1));
+        assert!(rig.draw_until(0, WAIT, |r| r.count() >= 1));
         rig.feed.note_drawn(80);
         std::thread::sleep(ms(700));
         let parked = rig.count();
         handles.release.send(()).unwrap();
-        let woke = rig.draw_until(Duration::from_secs(2), |r| {
+        let woke = rig.draw_until(parked, Duration::from_secs(2), |r| {
             r.count() > parked && is_ready(&r.feed.state().status)
         });
         assert!(woke, "status {:?}", rig.feed.state().status);
@@ -1159,14 +1164,14 @@ mod tests {
         let mgr = test_support::manager_over("pitch-feed-resume", vec![Box::new(gate)]);
         test_support::seed(&mgr, "t1", &a);
         let rig = rig(mgr, track("t1", Play::Paused, 0.0));
-        assert!(rig.draw_until(WAIT, |r| is_ready(&r.feed.state().status)));
+        assert!(rig.draw_until(0, WAIT, |r| is_ready(&r.feed.state().status)));
         // Stop drawing so the feed parks.
         std::thread::sleep(ms(700));
         assert_eq!(rig.feed.state().levels[0], 0.0);
         let before = rig.count();
         *rig.now.lock() = track("t1", Play::Playing, 1.5);
         rig.feed.note_drawn(80);
-        let resumed = rig.draw_until(Duration::from_secs(1), |r| {
+        let resumed = rig.draw_until(before, Duration::from_secs(1), |r| {
             r.count() >= before + 2 && r.feed.state().levels[0] > 0.5
         });
         assert!(
@@ -1180,8 +1185,9 @@ mod tests {
 
     #[test]
     fn thread_retries_while_parked_and_paused() {
-        // "a" always fails; "b" answers once it is switched on, after the first failure.
-        let failing = Gate::new("a", Answer::Error);
+        // "a" always fails and holds each call until released; "b" answers once it is
+        // switched on, which the test does while the retry is held at "a".
+        let (failing, a_calls) = Gate::gated("a", Answer::Error);
         let calls = failing.calls.clone();
         let late = Gate::new("b", Answer::Analysis(loud()));
         let late_on = late.enabled.clone();
@@ -1191,14 +1197,17 @@ mod tests {
         let mut core = FeedCore::new(Instant::now());
         core.retry.delay = ms(1500);
         let rig = rig_with(mgr, track("t1", Play::Paused, 0.5), &["a", "b"], core);
-        assert!(rig.draw_until(WAIT, |r| r.feed.state().status == PitchStatus::Failed));
+        a_calls.entered.recv_timeout(WAIT).expect("the first fetch");
+        a_calls.release.send(()).unwrap();
+        assert!(rig.draw_until(0, WAIT, |r| r.feed.state().status == PitchStatus::Failed));
+        // No more draws: paused on `Failed` nothing triggers, so the feed parks about
+        // 500 ms after the last draw, well before the retry is due, and the retry wakes it.
+        a_calls.entered.recv_timeout(WAIT).expect("the retry");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         late_on.store(true, Ordering::SeqCst);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        // Keep drawing after each trigger: paused on `Failed` nothing triggers, so the feed
-        // parks about 500 ms after the last draw, well before the retry is due.
-        let retried = rig.draw_until(WAIT, |r| {
-            calls.load(Ordering::SeqCst) >= 2 && is_ready(&r.feed.state().status)
-        });
+        a_calls.release.send(()).unwrap();
+        let before = rig.count();
+        let retried = rig.draw_until(before, WAIT, |r| is_ready(&r.feed.state().status));
         assert!(retried, "status {:?}", rig.feed.state().status);
     }
 }
