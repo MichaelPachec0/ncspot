@@ -10,7 +10,7 @@ use crate::command::Command;
 use crate::commands::CommandResult;
 use crate::config::Config;
 use crate::jukebox::graph::Edge;
-use crate::jukebox::pitch::{PITCH_NAMES, bands, bar_cells, label_column};
+use crate::jukebox::pitch::{PITCH_NAMES, PitchBars, bands, bar_cells, label_column};
 use crate::jukebox::pitch_feed::{PitchFeed, PitchState, PitchStatus};
 use crate::jukebox::{Jukebox, SongState, ViewMode};
 use crate::queue::Queue;
@@ -92,6 +92,8 @@ pub struct JukeboxView {
     cfg: Arc<Config>,
     selected_beat: RwLock<Option<usize>>,
     pitch: Arc<PitchFeed>,
+    /// Bar layout of the Pitch view; starts from config, `w` flips it for the session.
+    pitch_bars: RwLock<PitchBars>,
     #[cfg(feature = "jukebox-graphics")]
     font_size: Vec2,
     #[cfg(feature = "jukebox-graphics")]
@@ -111,11 +113,13 @@ impl JukeboxView {
         cfg: Arc<Config>,
         pitch: Arc<PitchFeed>,
     ) -> Self {
+        let pitch_bars = PitchBars::from_config(&cfg.values().jukebox.clone().unwrap_or_default());
         Self {
             jukebox,
             queue,
             cfg,
             selected_beat: RwLock::new(None),
+            pitch_bars: RwLock::new(pitch_bars),
             pitch,
             #[cfg(feature = "jukebox-graphics")]
             font_size: crate::ui::image_render::font_size(),
@@ -545,7 +549,7 @@ impl JukeboxView {
     fn draw_pitch(&self, printer: &Printer) {
         let (w, h) = (printer.size.x, printer.size.y);
         self.pitch.note_drawn(w);
-        let lines = pitch_lines(&self.pitch.state(), w, h);
+        let lines = pitch_lines(&self.pitch.state(), *self.pitch_bars.read(), w, h);
         if lines.len() == 1 {
             Self::draw_status(printer, &lines[0]);
             return;
@@ -758,8 +762,8 @@ impl JukeboxView {
 
 /// The rows of the Pitch view for a `width` x `height` area. A single line is a message;
 /// otherwise line 0 is the info, the last line holds the pitch labels and the lines between
-/// hold the bars, one column per band.
-fn pitch_lines(state: &PitchState, width: usize, height: usize) -> Vec<String> {
+/// hold the bars, laid out as `layout` says.
+fn pitch_lines(state: &PitchState, layout: PitchBars, width: usize, height: usize) -> Vec<String> {
     if width < PITCH_MIN_W || height < PITCH_MIN_H {
         return vec!["Too small for the pitch view.".to_string()];
     }
@@ -780,7 +784,21 @@ fn pitch_lines(state: &PitchState, width: usize, height: usize) -> Vec<String> {
         None => "No tempo or key in the analysis.".to_string(),
     };
     let rows = height - 2;
-    let columns: Vec<Vec<char>> = bands(&state.levels, width)
+    // The band drawn in each column (`None` for a gap or margin), the number of bands, and
+    // the column of the first cell of band `i`.
+    let (n, offset, step) = match layout {
+        PitchBars::Dense => (width, 0, 1),
+        PitchBars::Gapped => {
+            let n = (width + 1) / 3;
+            (n, (width - (3 * n - 1)) / 2, 3)
+        }
+    };
+    let band_at = |x: usize| -> Option<usize> {
+        let x = x.checked_sub(offset)?;
+        let (band, cell) = (x / step, x % step);
+        (band < n && cell < 2.min(step)).then_some(band)
+    };
+    let cells: Vec<Vec<char>> = bands(&state.levels, n)
         .into_iter()
         .map(|v| bar_cells(v, rows))
         .collect();
@@ -788,12 +806,14 @@ fn pitch_lines(state: &PitchState, width: usize, height: usize) -> Vec<String> {
     let mut lines = Vec::with_capacity(height);
     lines.push(info);
     for r in (0..rows).rev() {
-        let line: String = columns.iter().map(|cells| cells[r]).collect();
+        let line: String = (0..width)
+            .map(|x| band_at(x).map_or(' ', |band| cells[band][r]))
+            .collect();
         lines.push(line.trim_end().to_string());
     }
     let mut labels = vec![' '; width];
     for (pitch, name) in PITCH_NAMES.iter().enumerate() {
-        let x = label_column(pitch, width);
+        let x = offset + step * label_column(pitch, n);
         for (i, c) in name.chars().enumerate() {
             if let Some(cell) = labels.get_mut(x + i) {
                 *cell = c;
@@ -981,6 +1001,11 @@ impl View for JukeboxView {
     fn on_event(&mut self, event: Event) -> EventResult {
         let pitch = self.jukebox.view_mode() == ViewMode::Pitch;
         match event {
+            Event::Char('w') if pitch => {
+                let mut bars = self.pitch_bars.write();
+                *bars = bars.toggled();
+                EventResult::Consumed(None)
+            }
             // The Pitch view has no beats to select or seek to.
             Event::Char('l' | 'h') | Event::Key(Key::Right | Key::Left | Key::Enter) if pitch => {
                 EventResult::Consumed(None)
@@ -1248,8 +1273,9 @@ mod pitch_tests {
     fn pitch_lines_too_small() {
         let st = ready(Some("120 BPM"), false);
         let small = vec!["Too small for the pitch view.".to_string()];
-        assert_eq!(pitch_lines(&st, 34, 5), small);
-        assert_eq!(pitch_lines(&st, 35, 2), small);
+        assert_eq!(pitch_lines(&st, PitchBars::Dense, 34, 5), small);
+        assert_eq!(pitch_lines(&st, PitchBars::Gapped, 35, 2), small);
+        assert_eq!(small.len(), 1);
     }
 
     #[test]
@@ -1260,14 +1286,15 @@ mod pitch_tests {
             (PitchStatus::Loading, "Loading the pitch analysis..."),
             (PitchStatus::Failed, "Pitch analysis failed; retrying."),
         ] {
-            let lines = pitch_lines(&state(status, None, false), 40, 10);
+            let lines = pitch_lines(&state(status, None, false), PitchBars::Gapped, 40, 10);
+            assert_eq!(lines.len(), 1);
             assert_eq!(lines[0], msg);
         }
     }
 
     #[test]
     fn pitch_lines_ready() {
-        let lines = pitch_lines(&ready(Some("120 BPM"), false), 35, 5);
+        let lines = pitch_lines(&ready(Some("120 BPM"), false), PitchBars::Dense, 35, 5);
         assert_eq!(lines.len(), 5);
         assert!(lines[0].starts_with("120 BPM"));
         for line in &lines[1..4] {
@@ -1282,10 +1309,49 @@ mod pitch_tests {
     }
 
     #[test]
+    fn pitch_lines_gapped() {
+        let lines = pitch_lines(&ready(Some("120 BPM"), false), PitchBars::Gapped, 35, 5);
+        assert_eq!(lines.len(), 5);
+        let full = '\u{2588}';
+        let mut first = None;
+        let mut last = None;
+        for line in &lines[1..4] {
+            let chars: Vec<char> = line.chars().collect();
+            let mut runs = Vec::new();
+            let mut x = 0;
+            while x < chars.len() {
+                if chars[x] == full {
+                    let start = x;
+                    while x < chars.len() && chars[x] == full {
+                        x += 1;
+                    }
+                    runs.push((start, x - start));
+                } else {
+                    assert_eq!(chars[x], ' ', "{line:?}");
+                    x += 1;
+                }
+            }
+            assert_eq!(runs.len(), 12, "{line:?}");
+            assert!(runs.iter().all(|&(_, len)| len == 2), "{line:?}");
+            for pair in runs.windows(2) {
+                assert_eq!(pair[1].0, pair[0].0 + 3, "{line:?}");
+            }
+            first = Some(runs[0].0);
+            last = Some(runs[11].0);
+        }
+        let labels: Vec<char> = lines[4].chars().collect();
+        assert_eq!(labels[first.unwrap()], 'C');
+        assert_eq!(labels[last.unwrap()], 'B');
+        for line in &lines {
+            assert!(line.chars().count() <= 35, "{line:?}");
+        }
+    }
+
+    #[test]
     fn pitch_lines_ready_without_tempo() {
-        let lines = pitch_lines(&ready(None, false), 35, 5);
+        let lines = pitch_lines(&ready(None, false), PitchBars::Dense, 35, 5);
         assert_eq!(lines[0], "No tempo or key in the analysis.");
-        let lines = pitch_lines(&ready(None, true), 35, 5);
+        let lines = pitch_lines(&ready(None, true), PitchBars::Dense, 35, 5);
         assert_eq!(lines[0], "Loading tempo and key...");
     }
 

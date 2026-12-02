@@ -27,6 +27,7 @@
 
 use std::time::Duration;
 
+use crate::config::JukeboxConfig;
 use crate::jukebox::model::{AudioAnalysis, Section, Segment};
 use crate::model::playable::Playable;
 
@@ -204,6 +205,44 @@ impl PitchLevels {
     }
 }
 
+/// How the Pitch view lays out its bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PitchBars {
+    /// Bars two cells wide with a one-cell gap, centred.
+    Gapped,
+    /// One bar per column across the full width.
+    Dense,
+}
+
+impl PitchBars {
+    pub fn parse(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "gapped" => Self::Gapped,
+            "dense" => Self::Dense,
+            other => {
+                log::warn!("unknown pitch_bars '{other}', using gapped");
+                Self::Gapped
+            }
+        }
+    }
+
+    /// The layout set by `[jukebox] pitch_bars`; gapped when unset or unknown.
+    pub fn from_config(c: &JukeboxConfig) -> Self {
+        c.pitch_bars
+            .as_deref()
+            .map(Self::parse)
+            .unwrap_or(Self::Gapped)
+    }
+
+    /// The other layout.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Gapped => Self::Dense,
+            Self::Dense => Self::Gapped,
+        }
+    }
+}
+
 /// `n` bar heights interpolated from the twelve levels.
 pub fn bands(levels: &[f32; 12], n: usize) -> Vec<f32> {
     (0..n)
@@ -257,6 +296,33 @@ pub fn pitch_track_id(p: &Playable) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pitch_bars_from_config() {
+        let cfg = |v: Option<&str>| crate::config::JukeboxConfig {
+            pitch_bars: v.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(
+            PitchBars::from_config(&cfg(Some("dense"))),
+            PitchBars::Dense
+        );
+        assert_eq!(
+            PitchBars::from_config(&cfg(Some("gapped"))),
+            PitchBars::Gapped
+        );
+        assert_eq!(PitchBars::from_config(&cfg(None)), PitchBars::Gapped);
+        assert_eq!(
+            PitchBars::from_config(&cfg(Some("bogus"))),
+            PitchBars::Gapped
+        );
+    }
+
+    #[test]
+    fn pitch_bars_toggle() {
+        assert_eq!(PitchBars::Gapped.toggled(), PitchBars::Dense);
+        assert_eq!(PitchBars::Dense.toggled(), PitchBars::Gapped);
+    }
     use crate::model::episode::Episode;
     use crate::model::track::Track;
 

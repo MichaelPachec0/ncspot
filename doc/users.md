@@ -219,6 +219,7 @@ beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer wi
 | <kbd>i</kbd>                 | Toggle endless mode.                                           |
 | <kbd>g</kbd>                 | Toggle the graphics backend (image vs ASCII), if compiled in. |
 | <kbd>s</kbd>                 | Open the per-song jukebox settings menu.                      |
+| <kbd>w</kbd>                 | Pitch view: switch between gapped and dense bars.             |
 
 The underlying commands (`jukeboxtoggle`, `jukeboxview`, `jukeboxbounce`, `jukeboxseek`,
 `jukeboxsettings`, `jukeboxgraphics`, `jukeboxsongsettings`) can be bound to any key via `[keybindings]`. Analysis is
@@ -903,6 +904,11 @@ graphics = true
 # iTerm2 caps to 1280. Set it to also cap kitty (lower if input ever feels laggy), or to
 # raise the sixel/iTerm2 cap.
 # graphics_max_px = 1280
+
+# Bars of the Pitch view: "gapped" (two cells wide with a one-cell gap, centred) or
+# "dense" (one bar per column across the full width). Unknown values mean "gapped".
+# Switch live with `w` in the Pitch view.
+pitch_bars = "gapped"
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
 # differ from global settings (false). Toggled in the per-song settings menu.
