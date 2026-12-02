@@ -2,6 +2,9 @@ pub mod analysis;
 pub mod driver;
 pub mod graph;
 pub mod model;
+// Not used until the Pitch view is wired in.
+#[allow(dead_code)]
+pub mod pitch;
 pub mod remixer;
 #[cfg(feature = "jukebox-graphics")]
 pub mod render;
