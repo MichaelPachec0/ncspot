@@ -2,11 +2,7 @@ pub mod analysis;
 pub mod driver;
 pub mod graph;
 pub mod model;
-// Not used until the Pitch view is wired in.
-#[allow(dead_code)]
 pub mod pitch;
-// Not used until the Pitch view is wired in.
-#[allow(dead_code)]
 pub mod pitch_feed;
 pub mod remixer;
 #[cfg(feature = "jukebox-graphics")]
@@ -92,6 +88,7 @@ pub enum ViewMode {
     Linear,
     Radial,
     Split,
+    Pitch,
 }
 
 impl ViewMode {
@@ -99,7 +96,8 @@ impl ViewMode {
         match self {
             Self::Linear => Self::Radial,
             Self::Radial => Self::Split,
-            Self::Split => Self::Linear,
+            Self::Split => Self::Pitch,
+            Self::Pitch => Self::Linear,
         }
     }
 }
@@ -645,11 +643,12 @@ mod tests {
     }
 
     #[test]
-    fn view_mode_cycles_linear_radial_split() {
+    fn view_mode_cycles_linear_radial_split_pitch() {
         let j = Jukebox::test_instance();
         assert_eq!(j.view_mode(), ViewMode::Linear);
         assert_eq!(j.cycle_view_mode(), ViewMode::Radial);
         assert_eq!(j.cycle_view_mode(), ViewMode::Split);
+        assert_eq!(j.cycle_view_mode(), ViewMode::Pitch);
         assert_eq!(j.cycle_view_mode(), ViewMode::Linear);
     }
 

@@ -10,6 +10,8 @@ use crate::command::Command;
 use crate::commands::CommandResult;
 use crate::config::Config;
 use crate::jukebox::graph::Edge;
+use crate::jukebox::pitch::{PITCH_NAMES, bands, bar_cells, label_column};
+use crate::jukebox::pitch_feed::{PitchFeed, PitchState, PitchStatus};
 use crate::jukebox::{Jukebox, SongState, ViewMode};
 use crate::queue::Queue;
 use crate::traits::{ListItem, ViewExt};
@@ -32,6 +34,11 @@ const JUKEBOX_KITTY_ID: u32 = 0x6E63_7370; // "ncsp"
 
 /// Width (columns) of the Split-view side panel that holds the dial read-out.
 const SPLIT_PANEL_W: usize = 32;
+
+/// Smallest size of the Pitch view: the twelve labels need 35 columns, and the view needs a
+/// line for the info, one for the bars and one for the labels.
+const PITCH_MIN_W: usize = 35;
+const PITCH_MIN_H: usize = 3;
 
 #[cfg(feature = "jukebox-graphics")]
 #[derive(Clone, PartialEq)]
@@ -84,6 +91,7 @@ pub struct JukeboxView {
     queue: Arc<Queue>,
     cfg: Arc<Config>,
     selected_beat: RwLock<Option<usize>>,
+    pitch: Arc<PitchFeed>,
     #[cfg(feature = "jukebox-graphics")]
     font_size: Vec2,
     #[cfg(feature = "jukebox-graphics")]
@@ -97,12 +105,18 @@ pub struct JukeboxView {
 }
 
 impl JukeboxView {
-    pub fn new(jukebox: Arc<Jukebox>, queue: Arc<Queue>, cfg: Arc<Config>) -> Self {
+    pub fn new(
+        jukebox: Arc<Jukebox>,
+        queue: Arc<Queue>,
+        cfg: Arc<Config>,
+        pitch: Arc<PitchFeed>,
+    ) -> Self {
         Self {
             jukebox,
             queue,
             cfg,
             selected_beat: RwLock::new(None),
+            pitch,
             #[cfg(feature = "jukebox-graphics")]
             font_size: crate::ui::image_render::font_size(),
             #[cfg(feature = "jukebox-graphics")]
@@ -526,6 +540,26 @@ impl JukeboxView {
         }
     }
 
+    /// Draw the Pitch view: the info line, the bars and the labels, or a message centred
+    /// like the other jukebox messages.
+    fn draw_pitch(&self, printer: &Printer) {
+        let (w, h) = (printer.size.x, printer.size.y);
+        self.pitch.note_drawn(w);
+        let lines = pitch_lines(&self.pitch.state(), w, h);
+        if lines.len() == 1 {
+            Self::draw_status(printer, &lines[0]);
+            return;
+        }
+        let last = lines.len() - 1;
+        for (y, line) in lines.iter().enumerate() {
+            if y == 0 || y == last {
+                printer.print((0, y), line);
+            } else {
+                printer.with_color(ColorStyle::primary(), |p| p.print((0, y), line));
+            }
+        }
+    }
+
     #[cfg(feature = "jukebox-graphics")]
     fn want_graphics(&self) -> bool {
         self.jukebox.graphics_enabled() && crate::ui::image_render::terminal_supports_graphics()
@@ -556,7 +590,9 @@ impl JukeboxView {
                 printer.print((0, h - 1), &Self::stats_line(state));
                 (Vec2::new(w, h - 1), "radial")
             }
-            ViewMode::Linear => {
+            // `draw` handles the Pitch view before it gets here; mapped like Linear to keep
+            // the match total.
+            ViewMode::Linear | ViewMode::Pitch => {
                 printer.print((0, h - 1), &Self::stats_line(state));
                 (Vec2::new(w, h - 1), "linear")
             }
@@ -585,15 +621,19 @@ impl JukeboxView {
         });
     }
 
+    /// Bring the image on the terminal up to date with the last draw. True when it cleared
+    /// the cells of an old image (sixel or iTerm) that is no longer wanted: the caller then
+    /// redraws the screen, since those cells are blank until cursive draws them again.
     #[cfg(feature = "jukebox-graphics")]
-    pub fn render_to_terminal(&self) {
+    pub fn render_to_terminal(&self) -> bool {
         use std::sync::atomic::Ordering;
 
         let desired = self.desired.read().clone();
         let mut rendered = self.rendered.write();
         if *rendered == desired {
-            return;
+            return false;
         }
+        let mut cleared = false;
 
         let kitty = crate::ui::image_render::can_use_kitty_graphics();
         // viuer (sixel/iTerm) draws an opaque image over the previous one, so it only needs a
@@ -610,7 +650,7 @@ impl JukeboxView {
                 {
                     let mut last = self.last_blit.lock();
                     if last.elapsed().as_millis() < MIN_BLIT_INTERVAL_MS {
-                        return;
+                        return false;
                     }
                     *last = std::time::Instant::now();
                 }
@@ -707,10 +747,80 @@ impl JukeboxView {
                     crate::ui::image_render::delete_kitty_image(JUKEBOX_KITTY_ID);
                 } else if let Some(old) = rendered.as_ref() {
                     crate::ui::image_render::clear_terminal_area(old.offset, old.size);
+                    cleared = true;
                 }
             }
         }
         *rendered = desired;
+        cleared
+    }
+}
+
+/// The rows of the Pitch view for a `width` x `height` area. A single line is a message;
+/// otherwise line 0 is the info, the last line holds the pitch labels and the lines between
+/// hold the bars, one column per band.
+fn pitch_lines(state: &PitchState, width: usize, height: usize) -> Vec<String> {
+    if width < PITCH_MIN_W || height < PITCH_MIN_H {
+        return vec!["Too small for the pitch view.".to_string()];
+    }
+    let message = match state.status {
+        PitchStatus::NotPlaying => Some("Nothing is playing."),
+        PitchStatus::NoAnalysis => Some("No pitch analysis for this track."),
+        PitchStatus::Loading => Some("Loading the pitch analysis..."),
+        PitchStatus::Failed => Some("Pitch analysis failed; retrying."),
+        PitchStatus::Ready(_) => None,
+    };
+    if let Some(message) = message {
+        return vec![message.to_string()];
+    }
+
+    let info = match &state.info {
+        Some(info) => info.chars().take(width).collect(),
+        None if state.refreshing => "Loading tempo and key...".to_string(),
+        None => "No tempo or key in the analysis.".to_string(),
+    };
+    let rows = height - 2;
+    let columns: Vec<Vec<char>> = bands(&state.levels, width)
+        .into_iter()
+        .map(|v| bar_cells(v, rows))
+        .collect();
+
+    let mut lines = Vec::with_capacity(height);
+    lines.push(info);
+    for r in (0..rows).rev() {
+        let line: String = columns.iter().map(|cells| cells[r]).collect();
+        lines.push(line.trim_end().to_string());
+    }
+    let mut labels = vec![' '; width];
+    for (pitch, name) in PITCH_NAMES.iter().enumerate() {
+        let x = label_column(pitch, width);
+        for (i, c) in name.chars().enumerate() {
+            if let Some(cell) = labels.get_mut(x + i) {
+                *cell = c;
+            }
+        }
+    }
+    lines.push(
+        labels
+            .into_iter()
+            .collect::<String>()
+            .trim_end()
+            .to_string(),
+    );
+    lines
+}
+
+/// The state the harness reports for the Pitch view.
+#[cfg(any(test, feature = "harness"))]
+fn pitch_harness_state(state: &PitchState) -> &'static str {
+    match state.status {
+        PitchStatus::Ready(_) if state.info.is_some() => "ready",
+        PitchStatus::Ready(_) if state.refreshing => "refreshing",
+        PitchStatus::Ready(_) => "ready_no_info",
+        PitchStatus::Loading => "loading",
+        PitchStatus::Failed => "failed",
+        PitchStatus::NoAnalysis => "none",
+        PitchStatus::NotPlaying => "nothing",
     }
 }
 
@@ -818,6 +928,14 @@ pub fn dial_lines(state: &SongState) -> Vec<(char, String)> {
 
 impl View for JukeboxView {
     fn draw(&self, printer: &Printer<'_, '_>) {
+        if self.jukebox.view_mode() == ViewMode::Pitch {
+            #[cfg(feature = "jukebox-graphics")]
+            {
+                *self.desired.write() = None;
+            }
+            self.draw_pitch(printer);
+            return;
+        }
         self.jukebox.mark_view_drawn();
         let Some(state) = self.jukebox.state() else {
             #[cfg(feature = "jukebox-graphics")]
@@ -850,6 +968,7 @@ impl View for JukeboxView {
             ViewMode::Linear => self.draw_linear(printer, &state),
             ViewMode::Radial => self.draw_radial(printer, &state),
             ViewMode::Split => self.draw_split(printer, &state),
+            ViewMode::Pitch => self.draw_pitch(printer),
         }
     }
 
@@ -860,7 +979,12 @@ impl View for JukeboxView {
     fn layout(&mut self, _: Vec2) {}
 
     fn on_event(&mut self, event: Event) -> EventResult {
+        let pitch = self.jukebox.view_mode() == ViewMode::Pitch;
         match event {
+            // The Pitch view has no beats to select or seek to.
+            Event::Char('l' | 'h') | Event::Key(Key::Right | Key::Left | Key::Enter) if pitch => {
+                EventResult::Consumed(None)
+            }
             Event::Char('l') | Event::Key(Key::Right) => {
                 self.move_selection(1);
                 EventResult::Consumed(None)
@@ -928,6 +1052,18 @@ impl ViewExt for JukeboxView {
         }
     }
 
+    #[cfg(feature = "harness")]
+    fn harness_state(&self) -> Option<crate::harness::HarnessState> {
+        let state = (self.jukebox.view_mode() == ViewMode::Pitch)
+            .then(|| pitch_harness_state(&self.pitch.state()).to_string());
+        Some(crate::harness::HarnessState {
+            view: "jukebox".into(),
+            state,
+            tab: None,
+            tabs: Vec::new(),
+        })
+    }
+
     fn on_command(&mut self, s: &mut Cursive, cmd: &Command) -> Result<CommandResult, String> {
         match cmd {
             Command::JukeboxViewCycle => {
@@ -939,7 +1075,10 @@ impl ViewExt for JukeboxView {
                 Ok(CommandResult::Consumed(None))
             }
             Command::JukeboxSeekToBeat => {
-                self.seek_to_selection();
+                // The Pitch view has no beat selection.
+                if self.jukebox.view_mode() != ViewMode::Pitch {
+                    self.seek_to_selection();
+                }
                 Ok(CommandResult::Consumed(None))
             }
             Command::JukeboxToggle => {
@@ -1078,5 +1217,90 @@ mod panel_tests {
             .find(|(_, t)| t.contains("branch") && t.contains("jumps"))
             .unwrap();
         assert!(!branch_line2.1.contains("[bounce]"));
+    }
+}
+
+#[cfg(test)]
+mod pitch_tests {
+    use super::*;
+    use crate::jukebox::model::AudioAnalysis;
+    use crate::jukebox::pitch_feed::{PitchState, PitchStatus};
+    use std::sync::Arc;
+
+    fn state(status: PitchStatus, info: Option<&str>, refreshing: bool) -> PitchState {
+        PitchState {
+            status,
+            levels: [1.0; 12],
+            info: info.map(str::to_string),
+            refreshing,
+        }
+    }
+
+    fn ready(info: Option<&str>, refreshing: bool) -> PitchState {
+        state(
+            PitchStatus::Ready(Arc::new(AudioAnalysis::default())),
+            info,
+            refreshing,
+        )
+    }
+
+    #[test]
+    fn pitch_lines_too_small() {
+        let st = ready(Some("120 BPM"), false);
+        let small = vec!["Too small for the pitch view.".to_string()];
+        assert_eq!(pitch_lines(&st, 34, 5), small);
+        assert_eq!(pitch_lines(&st, 35, 2), small);
+    }
+
+    #[test]
+    fn pitch_lines_messages() {
+        for (status, msg) in [
+            (PitchStatus::NotPlaying, "Nothing is playing."),
+            (PitchStatus::NoAnalysis, "No pitch analysis for this track."),
+            (PitchStatus::Loading, "Loading the pitch analysis..."),
+            (PitchStatus::Failed, "Pitch analysis failed; retrying."),
+        ] {
+            let lines = pitch_lines(&state(status, None, false), 40, 10);
+            assert_eq!(lines[0], msg);
+        }
+    }
+
+    #[test]
+    fn pitch_lines_ready() {
+        let lines = pitch_lines(&ready(Some("120 BPM"), false), 35, 5);
+        assert_eq!(lines.len(), 5);
+        assert!(lines[0].starts_with("120 BPM"));
+        for line in &lines[1..4] {
+            assert!(line.contains('\u{2588}'), "{line:?}");
+        }
+        assert!(lines[4].contains('C'));
+        assert!(lines[4].contains("F#"));
+        assert!(lines[4].contains('B'));
+        for line in &lines {
+            assert!(line.chars().count() <= 35, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn pitch_lines_ready_without_tempo() {
+        let lines = pitch_lines(&ready(None, false), 35, 5);
+        assert_eq!(lines[0], "No tempo or key in the analysis.");
+        let lines = pitch_lines(&ready(None, true), 35, 5);
+        assert_eq!(lines[0], "Loading tempo and key...");
+    }
+
+    #[test]
+    fn pitch_harness_state_names() {
+        assert_eq!(pitch_harness_state(&ready(Some("120 BPM"), false)), "ready");
+        assert_eq!(pitch_harness_state(&ready(None, true)), "refreshing");
+        assert_eq!(pitch_harness_state(&ready(None, false)), "ready_no_info");
+        for (status, name) in [
+            (PitchStatus::Loading, "loading"),
+            (PitchStatus::Failed, "failed"),
+            (PitchStatus::NoAnalysis, "none"),
+            (PitchStatus::NotPlaying, "nothing"),
+        ] {
+            assert_eq!(pitch_harness_state(&state(status, None, false)), name);
+        }
     }
 }

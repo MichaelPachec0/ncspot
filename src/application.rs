@@ -240,6 +240,12 @@ impl Application {
             ],
             crate::jukebox::analysis::AnalysisCache::new(crate::config::cache_path("jukebox")),
         ));
+        let pitch_feed = crate::jukebox::pitch_feed::PitchFeed::new(
+            jukebox_analysis.clone(),
+            queue.clone(),
+            event_manager.clone(),
+            configuration.clone(),
+        );
         let jukebox = crate::jukebox::Jukebox::new(
             queue.clone(),
             jukebox_analysis,
@@ -300,8 +306,12 @@ impl Application {
             lyrics_manager,
         );
 
-        let jukeboxview =
-            ui::jukebox::JukeboxView::new(jukebox.clone(), queue.clone(), configuration.clone());
+        let jukeboxview = ui::jukebox::JukeboxView::new(
+            jukebox.clone(),
+            queue.clone(),
+            configuration.clone(),
+            pitch_feed,
+        );
 
         let status = ui::statusbar::StatusBar::new(
             queue.clone(),
@@ -394,11 +404,19 @@ impl Application {
                 .call_on_name("cover", |view: &mut ui::cover::CoverView| {
                     view.render_to_terminal();
                 });
+            // A cleared image leaves blank cells that cursive does not know about: draw the
+            // whole screen again at once.
             #[cfg(feature = "jukebox-graphics")]
-            self.cursive
+            if self
+                .cursive
                 .call_on_name("jukebox", |view: &mut ui::jukebox::JukeboxView| {
-                    view.render_to_terminal();
-                });
+                    view.render_to_terminal()
+                })
+                .unwrap_or(false)
+            {
+                self.cursive.clear();
+                self.cursive.refresh();
+            }
             #[cfg(unix)]
             for signal in signals.pending() {
                 if signal == SIGTERM || signal == SIGHUP {

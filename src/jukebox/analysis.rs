@@ -309,8 +309,6 @@ impl AnalysisManager {
 
     /// Whether the first source in `order` that this manager knows is enabled. False when
     /// `order` names no known source.
-    // Not used until the Pitch view is wired in.
-    #[allow(dead_code)]
     pub fn sources_ready(&self, order: &[String]) -> bool {
         order
             .iter()
@@ -416,8 +414,6 @@ impl AnalysisManager {
     /// source had no analysis) the result is `Failed` and the entry stays unchecked, so a later
     /// refresh asks again. Without a cached analysis nothing is requested and the result is
     /// `Failed`. An entry already checked is returned without a request.
-    // Not used until the Pitch view is wired in.
-    #[allow(dead_code)]
     pub fn refresh(&self, order: &[String], track_id: &str) -> Lookup {
         let key = Self::cache_key(track_id);
         if self.cache.get(&key).is_none() {
