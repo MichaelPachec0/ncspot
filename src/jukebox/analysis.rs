@@ -349,7 +349,9 @@ impl AnalysisManager {
             while done.is_none() {
                 flight.cv.wait(&mut done);
             }
-            return done.clone().unwrap_or(Lookup::Failed);
+            return done
+                .clone()
+                .expect("the wait loop ends only once an outcome is published");
         }
         let leader = Leader {
             in_flight: &self.in_flight,
@@ -408,10 +410,12 @@ impl AnalysisManager {
 
     /// Fill in the section details (tempo, key, time signature) of the cached analysis of
     /// `track_id`, cached before they were read. Takes the sections of the first enabled source
-    /// in `order` whose analysis carries a tempo, keeping everything else. When every source
-    /// answered without them the cached analysis is marked checked as it is; when a source
-    /// failed it stays unchecked, so a later refresh asks again. Without a cached analysis
-    /// nothing is requested and the result is `Failed`.
+    /// in `order` whose analysis carries a tempo, keeping everything else. When no source has
+    /// them, the cached analysis is marked checked as it is only if at least one source returned
+    /// an analysis and none failed. Otherwise (a source failed, no source was enabled, or every
+    /// source had no analysis) the result is `Failed` and the entry stays unchecked, so a later
+    /// refresh asks again. Without a cached analysis nothing is requested and the result is
+    /// `Failed`. An entry already checked is returned without a request.
     // Not used until the Pitch view is wired in.
     #[allow(dead_code)]
     pub fn refresh(&self, order: &[String], track_id: &str) -> Lookup {
@@ -427,9 +431,11 @@ impl AnalysisManager {
                 return Lookup::Found(cached);
             }
             let mut failed = false;
+            let mut answered = false;
             for src in self.enabled_sources(order) {
                 match src.fetch(track_id) {
                     Ok(Some(a)) => {
+                        answered = true;
                         let details = has_section_details(&a);
                         log::debug!(
                             "analysis {track_id} from {}: sections with tempo: {details}",
@@ -449,7 +455,9 @@ impl AnalysisManager {
                     }
                 }
             }
-            if failed {
+            // Without an analysis from a source, nothing shows that the details are absent:
+            // the source may just be down (spclient without a session answers None).
+            if failed || !answered {
                 return Lookup::Failed;
             }
             cached.sections_checked = true;
@@ -908,6 +916,82 @@ mod tests {
         let mgr = manager_over("refresh-empty", vec![Box::new(src)]);
         assert!(matches!(mgr.refresh(&order(&["s"]), "t"), Lookup::Failed));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn refresh_with_no_enabled_source_fails() {
+        let src = Gate::new("s", Answer::Analysis(analysis(&[0.0], Some(90.0))));
+        src.enabled.store(false, Ordering::SeqCst);
+        let mgr = manager_over("refresh-disabled", vec![Box::new(src)]);
+        seed(&mgr, "t", &analysis(&[0.0], None));
+        assert!(matches!(mgr.refresh(&order(&["s"]), "t"), Lookup::Failed));
+        assert!(!cached(&mgr, "t").unwrap().sections_checked);
+    }
+
+    #[test]
+    fn refresh_with_only_missing_answers_fails() {
+        let mgr = manager_over(
+            "refresh-missing",
+            vec![
+                Box::new(Gate::new("one", Answer::None)),
+                Box::new(Gate::new("two", Answer::None)),
+            ],
+        );
+        seed(&mgr, "t", &analysis(&[0.0], None));
+        assert!(matches!(
+            mgr.refresh(&order(&["one", "two"]), "t"),
+            Lookup::Failed
+        ));
+        assert!(!cached(&mgr, "t").unwrap().sections_checked);
+    }
+
+    #[test]
+    fn refresh_of_checked_entry_sends_no_request() {
+        let src = Gate::new("s", Answer::Analysis(analysis(&[0.0], Some(90.0))));
+        let calls = src.calls.clone();
+        let mgr = manager_over("refresh-checked", vec![Box::new(src)]);
+        let mut done = analysis(&[0.0], None);
+        done.sections_checked = true;
+        seed(&mgr, "t", &done);
+        assert!(matches!(mgr.refresh(&order(&["s"]), "t"), Lookup::Found(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn refresh_error_then_no_tempo_fails() {
+        let mgr = manager_over(
+            "refresh-err-none",
+            vec![
+                Box::new(Gate::new("one", Answer::Error)),
+                Box::new(Gate::new("two", Answer::Analysis(analysis(&[0.0], None)))),
+            ],
+        );
+        seed(&mgr, "t", &analysis(&[0.0], None));
+        assert!(matches!(
+            mgr.refresh(&order(&["one", "two"]), "t"),
+            Lookup::Failed
+        ));
+        assert!(!cached(&mgr, "t").unwrap().sections_checked);
+    }
+
+    #[test]
+    fn refresh_error_then_tempo_finds() {
+        let fresh = analysis(&[0.0, 0.5], Some(90.0));
+        let mgr = manager_over(
+            "refresh-err-tempo",
+            vec![
+                Box::new(Gate::new("one", Answer::Error)),
+                Box::new(Gate::new("two", Answer::Analysis(fresh.clone()))),
+            ],
+        );
+        seed(&mgr, "t", &analysis(&[0.0], None));
+        assert!(matches!(
+            mgr.refresh(&order(&["one", "two"]), "t"),
+            Lookup::Found(_)
+        ));
+        let now = cached(&mgr, "t").unwrap();
+        assert_eq!(now.sections, fresh.sections);
+        assert!(now.sections_checked);
     }
 
     /// Thread one fetches through a gated source; once it is inside the source, thread two
