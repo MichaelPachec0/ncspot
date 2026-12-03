@@ -9,6 +9,7 @@ use crate::command::{
 use crate::config::{Config, user_configuration_directory};
 use crate::events::EventManager;
 use crate::ext_traits::CursiveExt;
+use crate::jukebox::ViewMode;
 use crate::library::Library;
 use crate::queue::{Queue, RepeatSetting};
 use crate::spotify::{Spotify, VOLUME_PERCENT};
@@ -60,7 +61,7 @@ macro_rules! unsupported_commands {
             | Command::LyricsCopyLine
             | Command::LyricsCopyAll
             | Command::LyricsSeek
-            | Command::JukeboxViewCycle
+            | Command::JukeboxView(_)
             | Command::JukeboxBounce
             | Command::JukeboxSeekToBeat
             | Command::JukeboxSettings
@@ -800,6 +801,13 @@ impl CommandManager {
         kb.insert("F8".into(), vec![Command::Focus("cover".into())]);
         kb.insert("F9".into(), vec![Command::Focus("lyrics".into())]);
         kb.insert("F10".into(), vec![Command::Focus("jukebox".into())]);
+        kb.insert(
+            "F11".into(),
+            vec![
+                Command::Focus("jukebox".into()),
+                Command::JukeboxView(Some(ViewMode::Pitch)),
+            ],
+        );
         kb.insert("?".into(), vec![Command::Help]);
         kb.insert("Esc".into(), vec![Command::Back]);
         kb.insert("Backspace".into(), vec![Command::Back]);
@@ -1005,6 +1013,17 @@ mod tests {
     use crate::command::Command;
 
     #[test]
+    fn f11_opens_the_jukebox_in_the_pitch_view() {
+        use crate::jukebox::ViewMode;
+        let kb = CommandManager::default_keybindings();
+        assert!(matches!(
+            kb.get("F11").map(Vec::as_slice),
+            Some([Command::Focus(screen), Command::JukeboxView(Some(ViewMode::Pitch))])
+                if screen == "jukebox"
+        ));
+    }
+
+    #[test]
     fn shift_v_and_alt_v_are_bound_by_default() {
         let kb = CommandManager::default_keybindings();
         assert!(matches!(
@@ -1190,7 +1209,7 @@ mod tests {
             Command::LyricsCopyLine,
             Command::LyricsCopyAll,
             Command::LyricsSeek,
-            Command::JukeboxViewCycle,
+            Command::JukeboxView(None),
             Command::JukeboxBounce,
             Command::JukeboxSeekToBeat,
             Command::JukeboxSettings,

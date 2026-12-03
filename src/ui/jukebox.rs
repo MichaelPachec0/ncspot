@@ -1091,8 +1091,13 @@ impl ViewExt for JukeboxView {
 
     fn on_command(&mut self, s: &mut Cursive, cmd: &Command) -> Result<CommandResult, String> {
         match cmd {
-            Command::JukeboxViewCycle => {
-                self.jukebox.cycle_view_mode();
+            Command::JukeboxView(mode) => {
+                match mode {
+                    Some(mode) => self.jukebox.set_view_mode(*mode),
+                    None => {
+                        self.jukebox.cycle_view_mode();
+                    }
+                }
                 Ok(CommandResult::Consumed(None))
             }
             Command::JukeboxBounce => {

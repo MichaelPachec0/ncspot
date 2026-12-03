@@ -89,6 +89,7 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | <kbd>F8</kbd>     | Album Art (if built with the `cover` feature).                                |
 | <kbd>F9</kbd>     | Lyrics (See [specific commands](#lyrics)).                                    |
 | <kbd>F10</kbd>    | Jukebox (See [specific commands](#jukebox)).                                  |
+| <kbd>F11</kbd>    | Jukebox, switched to the Pitch view.                                          |
 | <kbd>/</kbd>      | Open a Vim-like search bar (See [specific commands](#vim-like-search-bar)).   |
 | <kbd>:</kbd>      | Open a Vim-like command prompt (See [specific commands](#vim-like-commands)). |
 | <kbd>Escape</kbd> | Close Vim-like search bar, command prompt, or Search screen.                  |
@@ -207,7 +208,8 @@ via `[keybindings]`. Each interaction can be individually disabled via the `allo
 ### Jukebox
 The Eternal Jukebox plays the current track endlessly by seeking between similar-sounding
 beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer with
-<kbd>F10</kbd> or `:focus jukebox`. These keys are active while the jukebox screen is focused.
+<kbd>F10</kbd> or `:focus jukebox`; <kbd>F11</kbd> opens it straight in the Pitch view, with
+the jukebox on or off. These keys are active while the jukebox screen is focused.
 
 | Key                          | Command                                                       |
 |------------------------------|---------------------------------------------------------------|
@@ -222,7 +224,8 @@ beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer wi
 | <kbd>w</kbd>                 | Pitch view: switch between gapped and dense bars.             |
 
 The underlying commands (`jukeboxtoggle`, `jukeboxview`, `jukeboxbounce`, `jukeboxseek`,
-`jukeboxsettings`, `jukeboxgraphics`, `jukeboxsongsettings`) can be bound to any key via `[keybindings]`. Analysis is
+`jukeboxsettings`, `jukeboxgraphics`, `jukeboxsongsettings`) can be bound to any key via `[keybindings]`.
+`jukeboxview` cycles the layout; `jukeboxview linear|radial|split|pitch` switches to one. Analysis is
 fetched from Spotify's internal client endpoint, with a configurable eternalbox.dev fallback;
 tracks without analysis (local files, podcasts) cannot be jukeboxed. See
 [Jukebox settings](#jukebox-settings).

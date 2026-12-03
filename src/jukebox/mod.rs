@@ -83,7 +83,7 @@ impl AnalysisRetry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViewMode {
     Linear,
     Radial,
@@ -92,6 +92,22 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    pub const ALL: [Self; 4] = [Self::Linear, Self::Radial, Self::Split, Self::Pitch];
+
+    /// The name `:jukeboxview <name>` takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Radial => "radial",
+            Self::Split => "split",
+            Self::Pitch => "pitch",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Linear => Self::Radial,
@@ -234,6 +250,9 @@ impl Jukebox {
         let mut g = self.inner.view_mode.write();
         *g = g.next();
         *g
+    }
+    pub fn set_view_mode(&self, mode: ViewMode) {
+        *self.inner.view_mode.write() = mode;
     }
     /// Tell the driver the jukebox view is on screen and wants redraws as the song advances.
     pub fn mark_view_drawn(&self) {
