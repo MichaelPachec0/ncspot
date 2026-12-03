@@ -1304,17 +1304,15 @@ def sc_related(inst, args):
 
 
 def sc_pitch(inst, args):
-    """The jukebox Pitch view, with the jukebox off, ends in a ready state once the pitch
+    """The Pitch screen, with the jukebox off, ends in a ready state once the pitch
     analysis lookup has answered. The state is a note: ready_no_info means no tempo or key."""
     sc_play_start(inst, args)
-    inst.send("focus jukebox")
-    for _ in range(3):
-        inst.send("jukeboxview")
+    inst.send("focus pitch")
     deadline = time.monotonic() + 30
     state = None
     while True:
         d = inst.dump()
-        state = d.get("state") if d.get("view") == "jukebox" else None
+        state = d.get("state") if d.get("view") == "pitch" else None
         if state in ("ready", "ready_no_info"):
             break
         if time.monotonic() > deadline:

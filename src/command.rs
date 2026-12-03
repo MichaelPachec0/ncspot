@@ -1586,16 +1586,19 @@ mod tests {
             ("linear", ViewMode::Linear),
             ("radial", ViewMode::Radial),
             ("split", ViewMode::Split),
-            ("pitch", ViewMode::Pitch),
         ] {
             let set = parse(&format!("jukeboxview {name}")).unwrap();
             assert!(matches!(set.as_slice(), [Command::JukeboxView(Some(m))] if *m == mode));
             assert_eq!(set[0].to_string(), format!("jukeboxview {name}"));
         }
-        assert!(matches!(
-            parse("jukeboxview bars"),
-            Err(CommandParseError::BadEnumArg { .. })
-        ));
+        for bad in ["bars", "pitch"] {
+            match parse(&format!("jukeboxview {bad}")) {
+                Err(CommandParseError::BadEnumArg { accept, .. }) => {
+                    assert_eq!(accept, ["linear", "radial", "split"]);
+                }
+                other => panic!("jukeboxview {bad}: {other:?}"),
+            }
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod listview;
 pub mod lyrics;
 pub mod modal;
 pub mod pagination;
+pub mod pitch;
 pub mod playlist;
 pub mod playlists;
 pub mod queue;

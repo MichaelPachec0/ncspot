@@ -87,7 +87,7 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | <kbd>F2</kbd>     | Search.                                                                       |
 | <kbd>F3</kbd>     | Library (See [specific commands](#library)).                                  |
 | <kbd>F7</kbd>     | Album Art (if built with the `cover` feature).                                |
-| <kbd>F8</kbd>     | Jukebox, switched to the Pitch view.                                          |
+| <kbd>F8</kbd>     | Pitch (See [specific commands](#pitch)).                                      |
 | <kbd>F9</kbd>     | Lyrics (See [specific commands](#lyrics)).                                    |
 | <kbd>F10</kbd>    | Jukebox (See [specific commands](#jukebox)).                                  |
 | <kbd>/</kbd>      | Open a Vim-like search bar (See [specific commands](#vim-like-search-bar)).   |
@@ -208,24 +208,22 @@ via `[keybindings]`. Each interaction can be individually disabled via the `allo
 ### Jukebox
 The Eternal Jukebox plays the current track endlessly by seeking between similar-sounding
 beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer with
-<kbd>F10</kbd> or `:focus jukebox`; <kbd>F8</kbd> opens it straight in the Pitch view, with
-the jukebox on or off. These keys are active while the jukebox screen is focused.
+<kbd>F10</kbd> or `:focus jukebox`. These keys are active while the jukebox screen is focused.
 
 | Key                          | Command                                                       |
 |------------------------------|---------------------------------------------------------------|
 | <kbd>h</kbd> / <kbd>←</kbd> | Move the beat cursor left.                                     |
 | <kbd>l</kbd> / <kbd>→</kbd> | Move the beat cursor right.                                    |
 | <kbd>Enter</kbd>             | Seek to the selected beat.                                     |
-| <kbd>v</kbd>                 | Cycle the layout (linear track → radial ring → split panel → pitch). |
+| <kbd>v</kbd>                 | Cycle the layout (linear track → radial ring → split panel).  |
 | <kbd>b</kbd>                 | Toggle "bounce" (repeat the current section).                 |
 | <kbd>i</kbd>                 | Toggle endless mode.                                           |
 | <kbd>g</kbd>                 | Toggle the graphics backend (image vs ASCII), if compiled in. |
 | <kbd>s</kbd>                 | Open the per-song jukebox settings menu.                      |
-| <kbd>w</kbd>                 | Pitch view: switch between gapped and dense bars.             |
 
 The underlying commands (`jukeboxtoggle`, `jukeboxview`, `jukeboxbounce`, `jukeboxseek`,
 `jukeboxsettings`, `jukeboxgraphics`, `jukeboxsongsettings`) can be bound to any key via `[keybindings]`.
-`jukeboxview` cycles the layout; `jukeboxview linear|radial|split|pitch` switches to one. Analysis is
+`jukeboxview` cycles the layout; `jukeboxview linear|radial|split` switches to one. Analysis is
 fetched from Spotify's internal client endpoint, with a configurable eternalbox.dev fallback;
 tracks without analysis (local files, podcasts) cannot be jukeboxed. See
 [Jukebox settings](#jukebox-settings).
@@ -239,13 +237,22 @@ PNG and replaced in place with a transparent background, so it blends with the t
 stays cheap even at high `graphics_max_px`; on sixel/iTerm2 it uses your theme's background
 colour (falling back to black for the default `TerminalDefault`).
 
-The Pitch layout is text only. It shows the twelve pitch classes and the tempo, key and time
-signature of the current section, and it works with the jukebox off.
-
 Press <kbd>s</kbd> or run `:jukeboxsongsettings` to open the per-song settings menu, which
 lets you save dial overrides for the current track (as a full snapshot or a diff from the
 global settings). In the Split view the dial read-out marks per-song overrides with `▸` and
 global-but-changed dials with `·`.
+
+### Pitch
+The Pitch screen shows the twelve pitch classes of the current track as bars, with the tempo,
+key and time signature of the current section. Open it with <kbd>F8</kbd> or `:focus pitch`.
+It is text only and works with the jukebox on or off.
+
+| Key          | Command                                  |
+|--------------|------------------------------------------|
+| <kbd>w</kbd> | Switch between gapped and dense bars.    |
+
+The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. See
+[Jukebox settings](#jukebox-settings).
 
 ### Vim-Like Commands
 You can open a Vim-style command prompt using <kbd>:</kbd>,

@@ -244,8 +244,7 @@ pub fn render(
     if !state.graph.beats.is_empty() {
         match mode {
             ViewMode::Radial => draw_radial(&mut img, state, bw, bh, show_web, max),
-            // The Pitch view draws no image; it is mapped like Linear to keep the match total.
-            ViewMode::Linear | ViewMode::Split | ViewMode::Pitch => {
+            ViewMode::Linear | ViewMode::Split => {
                 draw_linear(&mut img, state, bw, bh, show_web, max)
             }
         }

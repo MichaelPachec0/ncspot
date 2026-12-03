@@ -88,11 +88,10 @@ pub enum ViewMode {
     Linear,
     Radial,
     Split,
-    Pitch,
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 4] = [Self::Linear, Self::Radial, Self::Split, Self::Pitch];
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Split];
 
     /// The name `:jukeboxview <name>` takes.
     pub fn name(self) -> &'static str {
@@ -100,7 +99,6 @@ impl ViewMode {
             Self::Linear => "linear",
             Self::Radial => "radial",
             Self::Split => "split",
-            Self::Pitch => "pitch",
         }
     }
 
@@ -112,8 +110,7 @@ impl ViewMode {
         match self {
             Self::Linear => Self::Radial,
             Self::Radial => Self::Split,
-            Self::Split => Self::Pitch,
-            Self::Pitch => Self::Linear,
+            Self::Split => Self::Linear,
         }
     }
 }
@@ -662,12 +659,11 @@ mod tests {
     }
 
     #[test]
-    fn view_mode_cycles_linear_radial_split_pitch() {
+    fn view_mode_cycles_linear_radial_split() {
         let j = Jukebox::test_instance();
         assert_eq!(j.view_mode(), ViewMode::Linear);
         assert_eq!(j.cycle_view_mode(), ViewMode::Radial);
         assert_eq!(j.cycle_view_mode(), ViewMode::Split);
-        assert_eq!(j.cycle_view_mode(), ViewMode::Pitch);
         assert_eq!(j.cycle_view_mode(), ViewMode::Linear);
     }
 

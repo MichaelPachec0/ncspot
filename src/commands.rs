@@ -9,7 +9,6 @@ use crate::command::{
 use crate::config::{Config, user_configuration_directory};
 use crate::events::EventManager;
 use crate::ext_traits::CursiveExt;
-use crate::jukebox::ViewMode;
 use crate::library::Library;
 use crate::queue::{Queue, RepeatSetting};
 use crate::spotify::{Spotify, VOLUME_PERCENT};
@@ -799,13 +798,7 @@ impl CommandManager {
         kb.insert("F3".into(), vec![Command::Focus("library".into())]);
         #[cfg(feature = "cover")]
         kb.insert("F7".into(), vec![Command::Focus("cover".into())]);
-        kb.insert(
-            "F8".into(),
-            vec![
-                Command::Focus("jukebox".into()),
-                Command::JukeboxView(Some(ViewMode::Pitch)),
-            ],
-        );
+        kb.insert("F8".into(), vec![Command::Focus("pitch".into())]);
         kb.insert("F9".into(), vec![Command::Focus("lyrics".into())]);
         kb.insert("F10".into(), vec![Command::Focus("jukebox".into())]);
         kb.insert("?".into(), vec![Command::Help]);
@@ -1013,8 +1006,7 @@ mod tests {
     use crate::command::Command;
 
     #[test]
-    fn f8_opens_the_jukebox_in_the_pitch_view() {
-        use crate::jukebox::ViewMode;
+    fn f8_opens_the_pitch_screen() {
         let kb = CommandManager::default_keybindings();
         assert!(!kb.contains_key("F11"));
         #[cfg(feature = "cover")]
@@ -1024,8 +1016,7 @@ mod tests {
         ));
         assert!(matches!(
             kb.get("F8").map(Vec::as_slice),
-            Some([Command::Focus(screen), Command::JukeboxView(Some(ViewMode::Pitch))])
-                if screen == "jukebox"
+            Some([Command::Focus(screen)]) if screen == "pitch"
         ));
     }
 

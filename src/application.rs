@@ -306,12 +306,9 @@ impl Application {
             lyrics_manager,
         );
 
-        let jukeboxview = ui::jukebox::JukeboxView::new(
-            jukebox.clone(),
-            queue.clone(),
-            configuration.clone(),
-            pitch_feed,
-        );
+        let jukeboxview =
+            ui::jukebox::JukeboxView::new(jukebox.clone(), queue.clone(), configuration.clone());
+        let pitchview = ui::pitch::PitchView::new(pitch_feed, &configuration);
 
         let status = ui::statusbar::StatusBar::new(
             queue.clone(),
@@ -336,6 +333,8 @@ impl Application {
         layout.add_screen("lyrics", lyricsview.with_name("lyrics"));
 
         layout.add_screen("jukebox", jukeboxview.with_name("jukebox"));
+
+        layout.add_screen("pitch", pitchview.with_name("pitch"));
 
         // initial screen is library
         let initial_screen = configuration
