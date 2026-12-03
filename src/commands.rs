@@ -798,16 +798,16 @@ impl CommandManager {
         kb.insert("F2".into(), vec![Command::Focus("search".into())]);
         kb.insert("F3".into(), vec![Command::Focus("library".into())]);
         #[cfg(feature = "cover")]
-        kb.insert("F8".into(), vec![Command::Focus("cover".into())]);
-        kb.insert("F9".into(), vec![Command::Focus("lyrics".into())]);
-        kb.insert("F10".into(), vec![Command::Focus("jukebox".into())]);
+        kb.insert("F7".into(), vec![Command::Focus("cover".into())]);
         kb.insert(
-            "F11".into(),
+            "F8".into(),
             vec![
                 Command::Focus("jukebox".into()),
                 Command::JukeboxView(Some(ViewMode::Pitch)),
             ],
         );
+        kb.insert("F9".into(), vec![Command::Focus("lyrics".into())]);
+        kb.insert("F10".into(), vec![Command::Focus("jukebox".into())]);
         kb.insert("?".into(), vec![Command::Help]);
         kb.insert("Esc".into(), vec![Command::Back]);
         kb.insert("Backspace".into(), vec![Command::Back]);
@@ -1013,11 +1013,17 @@ mod tests {
     use crate::command::Command;
 
     #[test]
-    fn f11_opens_the_jukebox_in_the_pitch_view() {
+    fn f8_opens_the_jukebox_in_the_pitch_view() {
         use crate::jukebox::ViewMode;
         let kb = CommandManager::default_keybindings();
+        assert!(!kb.contains_key("F11"));
+        #[cfg(feature = "cover")]
         assert!(matches!(
-            kb.get("F11").map(Vec::as_slice),
+            kb.get("F7").map(Vec::as_slice),
+            Some([Command::Focus(screen)]) if screen == "cover"
+        ));
+        assert!(matches!(
+            kb.get("F8").map(Vec::as_slice),
             Some([Command::Focus(screen), Command::JukeboxView(Some(ViewMode::Pitch))])
                 if screen == "jukebox"
         ));

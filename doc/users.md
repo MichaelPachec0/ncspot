@@ -86,10 +86,10 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | <kbd>F1</kbd>     | Queue (See [specific commands](#queue)).                                      |
 | <kbd>F2</kbd>     | Search.                                                                       |
 | <kbd>F3</kbd>     | Library (See [specific commands](#library)).                                  |
-| <kbd>F8</kbd>     | Album Art (if built with the `cover` feature).                                |
+| <kbd>F7</kbd>     | Album Art (if built with the `cover` feature).                                |
+| <kbd>F8</kbd>     | Jukebox, switched to the Pitch view.                                          |
 | <kbd>F9</kbd>     | Lyrics (See [specific commands](#lyrics)).                                    |
 | <kbd>F10</kbd>    | Jukebox (See [specific commands](#jukebox)).                                  |
-| <kbd>F11</kbd>    | Jukebox, switched to the Pitch view.                                          |
 | <kbd>/</kbd>      | Open a Vim-like search bar (See [specific commands](#vim-like-search-bar)).   |
 | <kbd>:</kbd>      | Open a Vim-like command prompt (See [specific commands](#vim-like-commands)). |
 | <kbd>Escape</kbd> | Close Vim-like search bar, command prompt, or Search screen.                  |
@@ -208,7 +208,7 @@ via `[keybindings]`. Each interaction can be individually disabled via the `allo
 ### Jukebox
 The Eternal Jukebox plays the current track endlessly by seeking between similar-sounding
 beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer with
-<kbd>F10</kbd> or `:focus jukebox`; <kbd>F11</kbd> opens it straight in the Pitch view, with
+<kbd>F10</kbd> or `:focus jukebox`; <kbd>F8</kbd> opens it straight in the Pitch view, with
 the jukebox on or off. These keys are active while the jukebox screen is focused.
 
 | Key                          | Command                                                       |
@@ -746,7 +746,7 @@ body = "%artists"
 
 ### Cover Drawing
 When compiled with the `cover` feature, `ncspot` can draw the album art of the
-current track in a dedicated view (`:focus cover` or <kbd>F8</kbd> by default)
+current track in a dedicated view (`:focus cover` or <kbd>F7</kbd> by default)
 using terminal image protocols supported by your terminal, such as Kitty,
 iTerm2, or Sixel. If no supported graphics protocol is detected, `ncspot`
 falls back to colored terminal blocks.
