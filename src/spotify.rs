@@ -452,8 +452,9 @@ impl Spotify {
         }
     }
 
-    /// The name of the audio backend the worker initialises, chosen the same way as
-    /// `init_backend`; empty if there is none.
+    /// The name of the audio backend the configuration selects at the time of the call (the
+    /// one chosen at startup, not necessarily the one a restarted worker opens after a
+    /// `:reload` of `backend`), chosen the same way as `init_backend`; empty if there is none.
     pub fn backend_name(&self) -> &'static str {
         Self::select_backend(self.cfg.values().backend.as_deref())
             .map(|b| b.0)
@@ -463,7 +464,7 @@ impl Spotify {
     /// Create and initialize the requested audio backend.
     ///
     /// With several backends compiled in and none configured, librespot's own order decides:
-    /// ALSA comes before PulseAudio.
+    /// rodio, then alsa, then portaudio, then pulseaudio (only those compiled in).
     fn init_backend(desired_backend: Option<String>) -> Result<SinkBuilder, Box<dyn Error>> {
         let backend = Self::select_backend(desired_backend.as_deref())?;
         let backend_name = backend.0;
@@ -1136,7 +1137,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn backend_name_follows_the_configuration() {
         let with = |backend: Option<&str>| {
             let cfg = config::Config::new_for_test_with_values(config::ConfigValues {
@@ -1154,6 +1154,7 @@ mod tests {
         assert_eq!(with(Some("no-such-backend")).backend_name(), "");
     }
 
+    #[test]
     fn reconnect_action_per_state() {
         assert_eq!(reconnect_action(true, false), ReconnectAction::SendShutdown);
         assert_eq!(reconnect_action(true, true), ReconnectAction::SendShutdown);

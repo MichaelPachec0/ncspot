@@ -14,6 +14,11 @@ const MAX_DELAY_MS: u64 = 2000;
 /// Default delay for an audio backend without a measurement.
 const DEFAULT_DELAY_MS: u64 = 100;
 
+/// Accepted `[experimental] spectrum_tick_ms`.
+const MIN_TICK_MS: u64 = 16;
+const MAX_TICK_MS: u64 = 100;
+const DEFAULT_TICK_MS: u64 = 33;
+
 /// Default delay between the audio entering the tap and the bars that show it, by the audio
 /// backend in use. Measured on PipeWire 1.6.11 as the time from the tap's paced stamp until
 /// the audio leaves the graph (alsa 477 ms, rodio 555 ms, pulseaudio 2 ms) plus about 21 ms
@@ -26,10 +31,6 @@ fn default_delay_ms(backend: &str) -> u64 {
         _ => DEFAULT_DELAY_MS,
     }
 }
-/// Accepted `[experimental] spectrum_tick_ms`.
-const MIN_TICK_MS: u64 = 16;
-const MAX_TICK_MS: u64 = 100;
-const DEFAULT_TICK_MS: u64 = 33;
 
 /// What the Pitch screen shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

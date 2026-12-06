@@ -264,8 +264,11 @@ commands can be bound to any key via `[keybindings]`. <kbd>w</kbd> applies to bo
 The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. The
 `[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear; unset,
 its default depends on the audio backend (500 ms for `alsa`, 575 ms for `rodio`, 25 ms for
-`pulseaudio`, 100 ms otherwise; measured on PipeWire, so tune it on other setups). See
-[Jukebox settings](#jukebox-settings).
+`pulseaudio`, 100 ms otherwise; measured on PipeWire, so tune it on other setups). The default
+follows the backend ncspot started with: restart ncspot after changing `backend`. On PipeWire
+the defaults put the bars 0 to about 35 ms before the sound (alone, and with a low-latency app
+running, which shortens the output by about 35 ms); seeing the picture slightly early is easier
+to accept than late, so tune by ear. See [Jukebox settings](#jukebox-settings).
 
 ### Vim-Like Commands
 You can open a Vim-style command prompt using <kbd>:</kbd>,
