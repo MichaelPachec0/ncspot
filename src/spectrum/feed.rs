@@ -684,6 +684,42 @@ mod tests {
         assert!(ratio < 1.1, "4.0 over 2.0: {ratio}");
     }
 
+    /// The loudest raw bar after one tick of a 1 kHz square wave of `amp` (negative `amp`
+    /// flips the sign), from a fresh analyzer.
+    fn first_tick_square(amp: f64) -> f64 {
+        let mut a = analyzer(8);
+        let mut input = sine(1000.0, 1.0, true, true, 1470);
+        for v in &mut input {
+            *v = if *v >= 0.0 { amp } else { -amp };
+        }
+        a.feed(&input);
+        a.raw_max()
+    }
+
+    #[test]
+    fn the_input_clamp_is_exactly_full_scale_and_symmetric() {
+        for sign in [1.0, -1.0] {
+            let full = first_tick_square(sign);
+            // Above full scale the samples clip to full scale: bit-equal bars.
+            assert_eq!(first_tick_square(1.5 * sign), full, "sign {sign}");
+            // At and below full scale nothing is clipped: the bars stay linear.
+            let ratio = full / first_tick_square(0.5 * sign);
+            assert!(
+                (1.999..2.001).contains(&ratio),
+                "sign {sign}: ratio {ratio}"
+            );
+        }
+        // Negative samples are kept, not rectified to zero.
+        assert!(first_tick_square(-1.0) > 0.0);
+        let mut a = analyzer(8);
+        let mut input = sine(1000.0, 1.0, true, true, 1470);
+        for v in &mut input {
+            *v = if *v >= 0.0 { 0.0 } else { -1.0 };
+        }
+        a.feed(&input);
+        assert!(a.raw_max() > 0.0);
+    }
+
     #[test]
     fn feeds_oversized_input_in_chunks() {
         let mut a = analyzer(8);
