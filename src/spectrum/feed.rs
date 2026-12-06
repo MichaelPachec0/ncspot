@@ -1,0 +1,392 @@
+//! Turns tapped audio into spectrum bars and decides when the view needs a redraw.
+
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+use cavacore::{Cava, CavaBuilder, Channels, SampleRate};
+
+/// Most interleaved samples handed to cavacore in one call: its input buffer size.
+const MAX_CHUNK: usize = 16_384;
+/// Most bars per channel cavacore can make at 44100 Hz.
+const MAX_PER_CHANNEL: usize = 513;
+/// Longest time without a redraw request while playing.
+const KEEP_ALIVE: Duration = Duration::from_millis(250);
+/// Without a draw for this long the view is hidden or idle and the feed may park.
+const PARK_AFTER: Duration = Duration::from_millis(500);
+/// A bar change larger than this asks for a redraw.
+const BAR_EPSILON: f32 = 1.0 / 1000.0;
+
+/// Silence fed in place of an empty input: one 33 ms tick of stereo zeros. cavacore treats
+/// an empty slice as a skipped frame and keeps analysing its old buffer.
+static SILENCE: [f64; 2 * 1455] = [0.0; 2 * 1455];
+/// librespot plays samples in -1..=1; cavacore expects the 16-bit range.
+const INPUT_SCALE: f64 = 32_768.0;
+
+const SAMPLE_RATE: u32 = 44_100;
+const NOISE_REDUCTION: f64 = 0.77;
+const LOW_HZ: u32 = 50;
+const HIGH_HZ: u32 = 10_000;
+
+fn build_cava(per_channel: usize) -> Cava {
+    let hz = |v| NonZeroU32::new(v).expect("non-zero frequency");
+    CavaBuilder::default()
+        .bars_per_channel(NonZeroUsize::new(per_channel).expect("at least one bar"))
+        .sample_rate(SampleRate::new(SAMPLE_RATE).expect("sample rate in range"))
+        .audio_channels(Channels::Stereo)
+        .enable_autosens(true)
+        .noise_reduction(NOISE_REDUCTION)
+        .frequency_range(hz(LOW_HZ)..hz(HIGH_HZ))
+        .build()
+        .expect("fixed cavacore settings are valid")
+}
+
+/// cavacore with stereo input, giving mirrored display bars: the left channel reversed on
+/// the left half, the right channel on the right half, so the lows meet in the centre.
+pub struct Analyzer {
+    cava: Cava,
+    per_channel: usize,
+    out: Box<[f64]>,
+    /// Scaled copy of the current input piece.
+    scaled: Vec<f64>,
+    warned: bool,
+}
+
+impl Analyzer {
+    /// An analyzer for `per_channel` bars per channel, clamped to 1..=MAX_PER_CHANNEL.
+    pub fn new(per_channel: usize) -> Self {
+        let per_channel = per_channel.clamp(1, MAX_PER_CHANNEL);
+        let cava = build_cava(per_channel);
+        let out = cava.make_output();
+        Self {
+            cava,
+            per_channel,
+            out,
+            scaled: Vec::new(),
+            warned: false,
+        }
+    }
+
+    pub fn per_channel(&self) -> usize {
+        self.per_channel
+    }
+
+    /// Analyse interleaved L,R samples at 44100 Hz and return `2 * per_channel` display
+    /// bars in 0..=1. An empty slice counts as one tick of silence.
+    pub fn feed(&mut self, samples: &[f64]) -> Vec<f32> {
+        // Whole frames only, so the channels stay in step inside cavacore.
+        let usable = &samples[..samples.len() & !1];
+        let usable = if usable.is_empty() {
+            &SILENCE[..]
+        } else {
+            usable
+        };
+        let cava = &mut self.cava;
+        let out = &mut self.out;
+        let scaled = &mut self.scaled;
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            for piece in usable.chunks(MAX_CHUNK) {
+                scaled.clear();
+                scaled.extend(piece.iter().map(|v| v * INPUT_SCALE));
+                cava.execute(scaled, out);
+            }
+        }));
+        if ran.is_err() {
+            if !self.warned {
+                log::warn!("the spectrum analyzer panicked; starting it again");
+                self.warned = true;
+            }
+            self.cava = build_cava(self.per_channel);
+            self.out = self.cava.make_output();
+            return vec![0.0; 2 * self.per_channel];
+        }
+        // cavacore reads odd samples (the right channel) into its first half.
+        let (right, left) = self.out.split_at(self.per_channel);
+        left.iter()
+            .rev()
+            .chain(right)
+            .map(|v| v.clamp(0.0, 1.0) as f32)
+            .collect()
+    }
+}
+
+/// The clock-free part of the spectrum feed: bars, the take-once drawn flag and the redraw
+/// and park rules. Every method takes the time from its caller.
+pub(crate) struct SpectrumCore {
+    analyzer: Analyzer,
+    /// Bars per channel the last draw asked for.
+    wanted: usize,
+    bars: Vec<f32>,
+    /// The bars at the last trigger.
+    triggered: Vec<f32>,
+    playing: bool,
+    /// Set by a draw, taken by a trigger.
+    drawn: bool,
+    /// The last draw; `None` before the first, which counts as long ago.
+    last_drawn: Option<Instant>,
+    last_trigger: Option<Instant>,
+}
+
+impl SpectrumCore {
+    /// A parked core that was never drawn; the first draw sets the bar count.
+    pub(crate) fn new() -> Self {
+        let analyzer = Analyzer::new(1);
+        let wanted = analyzer.per_channel();
+        Self {
+            analyzer,
+            wanted,
+            bars: vec![0.0; 2 * wanted],
+            triggered: Vec::new(),
+            playing: false,
+            drawn: false,
+            last_drawn: None,
+            last_trigger: None,
+        }
+    }
+
+    /// The view drew `display_bars` columns of bars at `at`.
+    pub(crate) fn drawn(&mut self, display_bars: usize, at: Instant) {
+        self.drawn = true;
+        self.last_drawn = Some(at);
+        self.wanted = (display_bars / 2).clamp(1, MAX_PER_CHANNEL);
+    }
+
+    /// Whether the feed may stop ticking: never drawn, or no draw for `PARK_AFTER`.
+    pub(crate) fn should_park(&self, at: Instant) -> bool {
+        self.last_drawn
+            .is_none_or(|drawn| at.saturating_duration_since(drawn) >= PARK_AFTER)
+    }
+
+    /// Drop the analyzer state and show flat bars.
+    pub(crate) fn park(&mut self) {
+        self.analyzer = Analyzer::new(self.wanted);
+        self.bars = vec![0.0; 2 * self.analyzer.per_channel()];
+    }
+
+    /// Feed `samples` and return whether the view should redraw.
+    pub(crate) fn tick(&mut self, playing: bool, samples: &[f64], at: Instant) -> bool {
+        // A fresh analyzer on resume, so the sensitivity raised during the pause does not
+        // blow the first bars up.
+        if self.wanted != self.analyzer.per_channel() || (playing && !self.playing) {
+            self.analyzer = Analyzer::new(self.wanted);
+        }
+        self.playing = playing;
+        self.bars = self.analyzer.feed(samples);
+
+        let moved = self.bars.len() != self.triggered.len()
+            || self
+                .bars
+                .iter()
+                .zip(&self.triggered)
+                .any(|(a, b)| (a - b).abs() > BAR_EPSILON);
+        let keep_alive = playing
+            && self
+                .last_trigger
+                .is_none_or(|last| at.saturating_duration_since(last) >= KEEP_ALIVE);
+        let trigger = self.drawn && (moved || keep_alive);
+        if trigger {
+            self.drawn = false;
+            self.last_trigger = Some(at);
+            self.triggered.clone_from(&self.bars);
+        }
+        trigger
+    }
+
+    pub(crate) fn bars(&self) -> Vec<f32> {
+        self.bars.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// `frames` of a sine at `freq` Hz, interleaved L,R at 44100 Hz, on the chosen channels.
+    fn sine(freq: f64, amp: f64, left: bool, right: bool, frames: usize) -> Vec<f64> {
+        let mut out = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = amp * (2.0 * std::f64::consts::PI * freq * i as f64 / 44_100.0).sin();
+            out.push(if left { v } else { 0.0 });
+            out.push(if right { v } else { 0.0 });
+        }
+        out
+    }
+
+    /// A 1 kHz sine at 0.5 amplitude, interleaved L,R at 44100 Hz.
+    fn tone(left: bool, right: bool, frames: usize) -> Vec<f64> {
+        sine(1000.0, 0.5, left, right, frames)
+    }
+
+    fn max(s: &[f32]) -> f32 {
+        s.iter().cloned().fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn left_tone_lights_the_left_half() {
+        let mut a = Analyzer::new(8);
+        let mut bars = Vec::new();
+        for _ in 0..30 {
+            bars = a.feed(&tone(true, false, 1470));
+        }
+        assert_eq!(bars.len(), 16);
+        let (l, r) = bars.split_at(8);
+        assert!(max(l) > 0.1 && max(l) > 4.0 * max(r), "{bars:?}");
+    }
+
+    #[test]
+    fn lows_meet_in_the_centre() {
+        let mut a = Analyzer::new(8);
+        let mut bars = Vec::new();
+        for _ in 0..30 {
+            bars = a.feed(&sine(60.0, 0.5, true, true, 1470));
+        }
+        let (l, r) = bars.split_at(8);
+        assert_eq!(l[7], max(l), "{bars:?}");
+        assert_eq!(r[0], max(r), "{bars:?}");
+        assert!(l[7] > 0.0 && r[0] > 0.0, "{bars:?}");
+    }
+
+    #[test]
+    fn lows_sit_nearer_the_centre_than_highs() {
+        // Distance from the centre of the loudest bar in each half.
+        let peaks = |freq: f64| {
+            let mut a = Analyzer::new(16);
+            let mut bars = Vec::new();
+            for _ in 0..30 {
+                bars = a.feed(&sine(freq, 0.5, true, true, 1470));
+            }
+            let (l, r) = bars.split_at(16);
+            let at = |s: &[f32]| s.iter().position(|b| *b == max(s)).unwrap();
+            (15 - at(l), at(r))
+        };
+        let (low_l, low_r) = peaks(60.0);
+        let (high_l, high_r) = peaks(2000.0);
+        assert!(low_l < high_l, "left: 60 Hz at {low_l}, 2 kHz at {high_l}");
+        assert!(low_r < high_r, "right: 60 Hz at {low_r}, 2 kHz at {high_r}");
+    }
+
+    #[test]
+    fn bars_are_clamped() {
+        let mut a = Analyzer::new(8);
+        let square: Vec<f64> = sine(440.0, 1.0, true, true, 1470)
+            .into_iter()
+            .map(|v| if v >= 0.0 { 1.0 } else { -1.0 })
+            .collect();
+        for _ in 0..30 {
+            let bars = a.feed(&square);
+            assert!(bars.iter().all(|b| (0.0..=1.0).contains(b)), "{bars:?}");
+        }
+    }
+
+    #[test]
+    fn feeds_oversized_input_in_chunks() {
+        let mut a = Analyzer::new(8);
+        let bars = a.feed(&tone(true, true, 40_000));
+        assert_eq!(bars.len(), 16);
+    }
+
+    #[test]
+    fn silence_falls_to_zero() {
+        let mut a = Analyzer::new(8);
+        for _ in 0..30 {
+            a.feed(&tone(true, true, 1470));
+        }
+        let mut bars = Vec::new();
+        for _ in 0..200 {
+            bars = a.feed(&[]);
+        }
+        assert!(bars.iter().all(|b| *b < 0.01), "{bars:?}");
+    }
+
+    #[test]
+    fn bar_count_follows_the_draw() {
+        let mut core = SpectrumCore::new();
+        let t0 = Instant::now();
+        core.drawn(20, t0);
+        core.tick(true, &[], t0);
+        assert_eq!(core.bars().len(), 20);
+        let t1 = t0 + ms(33);
+        core.drawn(13, t1);
+        core.tick(true, &[], t1);
+        assert_eq!(core.bars().len(), 12);
+        let t2 = t1 + ms(33);
+        core.drawn(5000, t2);
+        core.tick(true, &[], t2);
+        assert_eq!(core.bars().len(), 2 * MAX_PER_CHANNEL);
+    }
+
+    #[test]
+    fn trigger_needs_a_draw_and_a_change() {
+        let mut core = SpectrumCore::new();
+        let t0 = Instant::now();
+        assert!(!core.tick(true, &tone(true, true, 1470), t0));
+        let t1 = t0 + ms(33);
+        core.drawn(16, t1);
+        assert!(core.tick(true, &tone(true, true, 1470), t1));
+        let t2 = t1 + ms(33);
+        assert!(!core.tick(true, &tone(true, true, 1470), t2));
+    }
+
+    #[test]
+    fn keep_alive_while_playing_even_when_flat() {
+        for playing in [true, false] {
+            let mut core = SpectrumCore::new();
+            let t0 = Instant::now();
+            core.drawn(16, t0);
+            // The first tick after a draw shows the new bar count.
+            assert!(core.tick(playing, &[], t0));
+            assert!(core.bars().iter().all(|b| *b == 0.0));
+            core.drawn(16, t0 + ms(10));
+            assert!(!core.tick(playing, &[], t0 + ms(249)));
+            assert_eq!(core.tick(playing, &[], t0 + ms(250)), playing);
+        }
+    }
+
+    #[test]
+    fn resume_after_pause_rebuilds_the_analyzer() {
+        let mut core = SpectrumCore::new();
+        let mut at = Instant::now();
+        core.drawn(16, at);
+        let mut before = 0.0f32;
+        for _ in 0..60 {
+            core.tick(true, &tone(true, true, 1470), at);
+            before = before.max(max(&core.bars()));
+            at += ms(33);
+        }
+        for _ in 0..300 {
+            core.tick(false, &[], at);
+            at += ms(33);
+        }
+        core.tick(true, &tone(true, true, 1470), at);
+        let resumed = max(&core.bars());
+        assert!(resumed <= before + 0.05, "{resumed} > {before} + 0.05");
+    }
+
+    #[test]
+    fn parks_without_draws() {
+        let mut core = SpectrumCore::new();
+        let t0 = Instant::now();
+        assert!(core.should_park(t0));
+        core.drawn(16, t0);
+        assert!(!core.should_park(t0 + ms(499)));
+        assert!(core.should_park(t0 + ms(500)));
+    }
+
+    #[test]
+    fn park_zeroes_the_bars() {
+        let mut core = SpectrumCore::new();
+        let t0 = Instant::now();
+        core.drawn(16, t0);
+        for i in 0..10 {
+            core.tick(true, &tone(true, true, 1470), t0 + ms(33 * i));
+        }
+        assert!(max(&core.bars()) > 0.0);
+        core.park();
+        assert_eq!(core.bars(), vec![0.0; 16]);
+    }
+}
