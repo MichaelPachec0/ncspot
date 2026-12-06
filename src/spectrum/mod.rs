@@ -7,12 +7,16 @@ pub use tap::{SpectrumTap, TapSink};
 
 use std::time::Duration;
 
-use crate::config::JukeboxConfig;
+use crate::config::{ExperimentalConfig, JukeboxConfig};
 
 /// Longest accepted `[jukebox] spectrum_delay_ms`.
 const MAX_DELAY_MS: u64 = 2000;
 /// Delay between the audio entering the tap and the bars that show it.
 const DEFAULT_DELAY_MS: u64 = 100;
+/// Accepted `[experimental] spectrum_tick_ms`.
+const MIN_TICK_MS: u64 = 16;
+const MAX_TICK_MS: u64 = 100;
+const DEFAULT_TICK_MS: u64 = 33;
 
 /// What the Pitch screen shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -59,6 +63,22 @@ pub fn spectrum_delay(c: &JukeboxConfig) -> Duration {
     Duration::from_millis(ms)
 }
 
+/// Time between two updates of the spectrum, from `[experimental] spectrum_tick_ms`.
+pub fn spectrum_tick(c: &ExperimentalConfig) -> Duration {
+    let ms = match c.spectrum_tick_ms {
+        None => DEFAULT_TICK_MS,
+        Some(v) if !(MIN_TICK_MS..=MAX_TICK_MS).contains(&v) => {
+            let clamped = v.clamp(MIN_TICK_MS, MAX_TICK_MS);
+            log::warn!(
+                "spectrum_tick_ms {v} is outside {MIN_TICK_MS} to {MAX_TICK_MS}, using {clamped}"
+            );
+            clamped
+        }
+        Some(v) => v,
+    };
+    Duration::from_millis(ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +93,18 @@ mod tests {
         assert_eq!(spectrum_delay(&c(Some(0))), Duration::ZERO);
         assert_eq!(spectrum_delay(&c(Some(2000))), Duration::from_millis(2000));
         assert_eq!(spectrum_delay(&c(Some(9000))), Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn spectrum_tick_defaults_and_clamps() {
+        let c = |v| ExperimentalConfig {
+            spectrum_tick_ms: v,
+        };
+        assert_eq!(spectrum_tick(&c(None)), Duration::from_millis(33));
+        assert_eq!(spectrum_tick(&c(Some(16))), Duration::from_millis(16));
+        assert_eq!(spectrum_tick(&c(Some(100))), Duration::from_millis(100));
+        assert_eq!(spectrum_tick(&c(Some(0))), Duration::from_millis(16));
+        assert_eq!(spectrum_tick(&c(Some(15))), Duration::from_millis(16));
+        assert_eq!(spectrum_tick(&c(Some(101))), Duration::from_millis(100));
     }
 }

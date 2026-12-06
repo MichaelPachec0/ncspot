@@ -12,9 +12,6 @@ use crate::events::EventManager;
 use crate::spectrum::SpectrumTap;
 use crate::spotify::{PlayerEvent, Spotify};
 
-/// Time between two ticks of the feed thread.
-const TICK: Duration = Duration::from_millis(33);
-
 /// Most interleaved samples handed to cavacore in one call: its input buffer size.
 const MAX_CHUNK: usize = 16_384;
 /// Most bars per channel cavacore can make at 44100 Hz.
@@ -249,7 +246,7 @@ struct Inner {
 }
 
 /// The spectrum feed: a thread that takes the tapped audio once it is `delay` old, turns it
-/// into bars every 33 ms and asks for a redraw only while the view keeps drawing. Without
+/// into bars every `tick` and asks for a redraw only while the view keeps drawing. Without
 /// draws it parks and switches the tap off, so a hidden view costs nothing.
 pub struct SpectrumFeed {
     inner: Arc<Inner>,
@@ -268,12 +265,14 @@ impl SpectrumFeed {
         spotify: Spotify,
         events: EventManager,
         delay: Duration,
+        tick: Duration,
     ) -> Arc<Self> {
         let playing = move || matches!(spotify.get_current_status(), PlayerEvent::Playing(_));
         Self::spawn(
             tap,
             Box::new(playing),
             delay,
+            tick,
             Box::new(move || events.trigger()),
         )
     }
@@ -282,6 +281,7 @@ impl SpectrumFeed {
         tap: Arc<SpectrumTap>,
         playing: Box<dyn Fn() -> bool + Send>,
         delay: Duration,
+        tick: Duration,
         trigger: Box<dyn Fn() + Send>,
     ) -> Arc<Self> {
         let core = SpectrumCore::new();
@@ -299,7 +299,7 @@ impl SpectrumFeed {
         });
         let spawned = std::thread::Builder::new()
             .name("spectrum-feed".into())
-            .spawn(move || run(&inner, &tap, &*playing, delay, &*trigger));
+            .spawn(move || run(&inner, &tap, &*playing, delay, tick, &*trigger));
         if let Err(e) = spawned {
             log::error!("could not start the spectrum feed thread: {e}");
         }
@@ -327,6 +327,7 @@ fn run(
     tap: &SpectrumTap,
     playing: &dyn Fn() -> bool,
     delay: Duration,
+    tick: Duration,
     trigger: &dyn Fn(),
 ) {
     // Whether the park work (tap off, flat bars) was done since the last draw.
@@ -365,7 +366,7 @@ fn run(
         if redraw {
             trigger();
         }
-        std::thread::sleep(TICK);
+        std::thread::sleep(tick);
     }
 }
 
@@ -698,6 +699,7 @@ mod tests {
             tap.clone(),
             Box::new(|| true),
             delay,
+            ms(33),
             Box::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst)),
         );
         (feed, tap, triggered)

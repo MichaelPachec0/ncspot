@@ -253,6 +253,13 @@ impl Application {
             crate::spectrum::spectrum_delay(
                 &configuration.values().jukebox.clone().unwrap_or_default(),
             ),
+            crate::spectrum::spectrum_tick(
+                &configuration
+                    .values()
+                    .experimental
+                    .clone()
+                    .unwrap_or_default(),
+            ),
         );
         let jukebox = crate::jukebox::Jukebox::new(
             queue.clone(),

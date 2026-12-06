@@ -124,6 +124,7 @@ pub struct ConfigValues {
     pub proxy: Option<String>,
     pub lyrics: Option<LyricsConfig>,
     pub jukebox: Option<JukeboxConfig>,
+    pub experimental: Option<ExperimentalConfig>,
 }
 
 /// Per-area switches of the internal API. A missing key means on.
@@ -176,6 +177,13 @@ impl LyricsConfig {
             ],
         }
     }
+}
+
+/// Experimental settings: they may change or go away in a later version.
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+pub struct ExperimentalConfig {
+    /// Milliseconds between two updates of the spectrum (default 33, 16 to 100).
+    pub spectrum_tick_ms: Option<u64>,
 }
 
 /// Configuration for the Eternal Jukebox feature.
