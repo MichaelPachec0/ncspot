@@ -52,8 +52,11 @@ impl View for PitchView {
     /// messages.
     fn draw(&self, printer: &Printer<'_, '_>) {
         let (w, h) = (printer.size.x, printer.size.y);
+        // Too small shows only a message, so the feeds have nothing to update.
         if self.mode == PitchMode::Spectrum {
-            self.spectrum.note_drawn(spectrum_bar_count(self.bars, w));
+            if fits(w, h) {
+                self.spectrum.note_drawn(spectrum_bar_count(self.bars, w));
+            }
             let lines = spectrum_lines(&self.spectrum.bars(), self.bars, w, h);
             if lines.len() == 1 && lines[0] == TOO_SMALL {
                 JukeboxView::draw_status(printer, &lines[0]);
@@ -66,7 +69,9 @@ impl View for PitchView {
             });
             return;
         }
-        self.pitch.note_drawn(w);
+        if fits(w, h) {
+            self.pitch.note_drawn(w);
+        }
         let lines = pitch_lines(&self.pitch.state(), self.bars, w, h);
         if lines.len() == 1 {
             JukeboxView::draw_status(printer, &lines[0]);
@@ -135,7 +140,7 @@ impl ViewExt for PitchView {
 /// otherwise line 0 is the info, the last line holds the pitch labels and the lines between
 /// hold the bars, laid out as `layout` says.
 fn pitch_lines(state: &PitchState, layout: PitchBars, width: usize, height: usize) -> Vec<String> {
-    if width < PITCH_MIN_W || height < PITCH_MIN_H {
+    if !fits(width, height) {
         return vec![TOO_SMALL.to_string()];
     }
     let message = match state.status {
@@ -196,6 +201,11 @@ fn pitch_lines(state: &PitchState, layout: PitchBars, width: usize, height: usiz
     lines
 }
 
+/// Whether a `width` x `height` area is big enough for either mode.
+fn fits(width: usize, height: usize) -> bool {
+    width >= PITCH_MIN_W && height >= PITCH_MIN_H
+}
+
 /// How many bars fit in `width` columns.
 fn bar_count(layout: PitchBars, width: usize) -> usize {
     match layout {
@@ -218,13 +228,15 @@ fn spectrum_bar_count(layout: PitchBars, width: usize) -> usize {
 }
 
 /// The rows of the spectrum for a `width` x `height` area: every row holds bars, top row
-/// first. Bars missing from `bars` draw empty and a non-finite bar counts as 0.
+/// first. Bars made for another bar count draw flat (the feed catches up on its next tick)
+/// and a non-finite bar counts as 0.
 fn spectrum_lines(bars: &[f32], layout: PitchBars, width: usize, height: usize) -> Vec<String> {
-    if width < PITCH_MIN_W || height < PITCH_MIN_H {
+    if !fits(width, height) {
         return vec![TOO_SMALL.to_string()];
     }
     let n = spectrum_bar_count(layout, width);
     let (offset, step) = bar_origin(layout, width, n);
+    let bars = if bars.len() == n { bars } else { &[] };
     let cells: Vec<Vec<char>> = (0..n)
         .map(|i| {
             let v = bars
@@ -440,12 +452,29 @@ mod pitch_tests {
     }
 
     #[test]
-    fn spectrum_lines_with_fewer_bars_than_columns() {
-        let lines = spectrum_lines(&[1.0, 1.0], PitchBars::Dense, 40, 3);
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0].chars().filter(|&c| c == '\u{2588}').count(), 2);
-        let lines = spectrum_lines(&[f32::NAN; 40], PitchBars::Dense, 40, 3);
-        assert!(lines.iter().all(|l| l.is_empty()));
+    fn spectrum_lines_with_another_bar_count_draw_flat() {
+        // Bars made for another width would put the halves off centre: flat for a frame.
+        for bars in [
+            vec![1.0; 2],
+            vec![1.0; 38],
+            vec![1.0; 42],
+            vec![f32::NAN; 40],
+        ] {
+            let lines = spectrum_lines(&bars, PitchBars::Dense, 40, 3);
+            assert_eq!(lines.len(), 3);
+            assert!(
+                lines.iter().all(|l| l.is_empty()),
+                "{}: {lines:?}",
+                bars.len()
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_big_enough_area_fits() {
+        assert!(fits(35, 3));
+        assert!(!fits(34, 3));
+        assert!(!fits(35, 2));
     }
 
     #[test]

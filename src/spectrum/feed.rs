@@ -125,7 +125,12 @@ impl Analyzer {
             }
             for piece in input.chunks(MAX_CHUNK) {
                 scaled.clear();
-                scaled.extend(piece.iter().map(|v| v * INPUT_SCALE));
+                // A non-finite sample would stick in cavacore's memory for good.
+                scaled.extend(
+                    piece
+                        .iter()
+                        .map(|v| if v.is_finite() { v * INPUT_SCALE } else { 0.0 }),
+                );
                 cava.execute(scaled, out);
             }
         }));
@@ -505,6 +510,24 @@ mod tests {
             bars = a.feed(&tone(true, true, 1470));
         }
         assert_eq!(bars.len(), 16);
+        assert!(max(&bars) > 0.1, "{bars:?}");
+    }
+
+    #[test]
+    fn a_non_finite_sample_counts_as_zero() {
+        let mut a = Analyzer::new(8);
+        for _ in 0..30 {
+            a.feed(&tone(true, true, 1470));
+        }
+        let mut bad = tone(true, true, 1470);
+        bad[100] = f64::NAN;
+        bad[101] = f64::INFINITY;
+        a.feed(&bad);
+        let mut bars = Vec::new();
+        for _ in 0..10 {
+            bars = a.feed(&tone(true, true, 1470));
+        }
+        assert!(bars.iter().all(|b| b.is_finite()), "{bars:?}");
         assert!(max(&bars) > 0.1, "{bars:?}");
     }
 
