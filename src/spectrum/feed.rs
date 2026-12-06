@@ -625,19 +625,19 @@ mod tests {
         assert!(max(&bars) > 0.1, "{bars:?}");
     }
 
-    #[test]
-    fn a_huge_sample_does_not_flatten_the_bars_for_long() {
-        // Raw bars, before the clamp to 1, so a dropped sensitivity shows.
+    /// Feed a steady tone, put `bad` in one sample, and check the raw bars return to their
+    /// old height within 30 ticks and stay there (raw: before the clamp to 1, so a dropped
+    /// sensitivity shows).
+    fn recovers_from_a_sample_of(bad: f64) {
         let mut a = analyzer(8);
         let mut baseline = 0.0f64;
         for _ in 0..60 {
             a.feed(&tone(true, true, 1470));
             baseline = a.raw_max();
         }
-        let mut bad = tone(true, true, 1470);
-        bad[100] = f64::from(f32::MAX);
-        a.feed(&bad);
-        // Within 30 ticks the bars are back near their old height and stay there.
+        let mut spiked = tone(true, true, 1470);
+        spiked[100] = bad;
+        a.feed(&spiked);
         for i in 0..300 {
             a.feed(&tone(true, true, 1470));
             let raw = a.raw_max();
@@ -648,6 +648,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_huge_sample_does_not_flatten_the_bars_for_long() {
+        recovers_from_a_sample_of(f64::from(f32::MAX));
+    }
+
+    #[test]
+    fn a_huge_negative_sample_does_not_flatten_the_bars_for_long() {
+        recovers_from_a_sample_of(-f64::from(f32::MAX));
+    }
+
+    /// The loudest raw bar after one tick of a 1 kHz sine of `amp`, from a fresh analyzer.
+    /// With the sensitivity still at its start, the bars follow the scaled input linearly.
+    fn first_tick_raw(amp: f64) -> f64 {
+        let mut a = analyzer(8);
+        a.feed(&sine(1000.0, amp, true, true, 1470));
+        a.raw_max()
+    }
+
+    #[test]
+    fn loud_normal_audio_is_not_clamped() {
+        // A full-scale sine is twice a half-scale one: the clamp leaves it alone.
+        let ratio = first_tick_raw(1.0) / first_tick_raw(0.5);
+        assert!((1.99..2.01).contains(&ratio), "ratio {ratio}");
+    }
+
+    #[test]
+    fn input_is_clamped_at_the_16_bit_range() {
+        // Past full scale the tone clips, so doubling it adds well under double.
+        let ratio = first_tick_raw(2.0) / first_tick_raw(1.0);
+        assert!(ratio < 1.4, "2.0 over 1.0: {ratio}");
+        let ratio = first_tick_raw(4.0) / first_tick_raw(2.0);
+        assert!(ratio < 1.1, "4.0 over 2.0: {ratio}");
     }
 
     #[test]
