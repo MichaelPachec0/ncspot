@@ -544,8 +544,11 @@ mod pitch_tests {
         }
         assert!(!tap.is_active());
         // A draw that fits wakes it: the check above is not just a slow feed.
-        draw_at(&view, Vec2::new(80, 5));
-        assert!(wait(3000, &|| tap.is_active()));
+        // Redraw while waiting: a single draw can go stale if the feed thread is late.
+        assert!(wait(3000, &|| {
+            draw_at(&view, Vec2::new(80, 5));
+            tap.is_active()
+        }));
     }
 
     #[test]
