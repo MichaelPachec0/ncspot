@@ -1,5 +1,6 @@
 use crate::jukebox::ViewMode;
 use crate::queue::RepeatSetting;
+use crate::spectrum::PitchMode;
 use crate::spotify_url::SpotifyUrl;
 use std::collections::HashMap;
 use std::fmt;
@@ -69,6 +70,7 @@ const LYRICS_COPY_ALL_CMD: &str = "lyricscopyall";
 const LYRICS_SEEK_CMD: &str = "lyricsseek";
 const JUKEBOX_TOGGLE_CMD: &str = "jukeboxtoggle";
 const JUKEBOX_VIEW_CMD: &str = "jukeboxview";
+const PITCH_VIEW_CMD: &str = "pitchview";
 const JUKEBOX_BOUNCE_CMD: &str = "jukeboxbounce";
 const JUKEBOX_SEEK_CMD: &str = "jukeboxseek";
 const JUKEBOX_SETTINGS_CMD: &str = "jukeboxsettings";
@@ -140,6 +142,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     LYRICS_SEEK_CMD,
     JUKEBOX_TOGGLE_CMD,
     JUKEBOX_VIEW_CMD,
+    PITCH_VIEW_CMD,
     JUKEBOX_BOUNCE_CMD,
     JUKEBOX_SEEK_CMD,
     JUKEBOX_SETTINGS_CMD,
@@ -365,6 +368,8 @@ pub enum Command {
     JukeboxToggle,
     /// Switch the jukebox view to a mode, or cycle to the next one with `None`.
     JukeboxView(Option<ViewMode>),
+    /// Switch the Pitch screen to a mode, or toggle it with `None`.
+    PitchView(Option<PitchMode>),
     JukeboxBounce,
     JukeboxSeekToBeat,
     JukeboxSettings,
@@ -387,6 +392,7 @@ impl fmt::Display for Command {
                 None => vec![],
             },
             Self::JukeboxView(mode) => mode.iter().map(|m| m.name().to_string()).collect(),
+            Self::PitchView(mode) => mode.iter().map(|m| m.name().to_string()).collect(),
             Self::Shuffle(on) => match on {
                 Some(b) => vec![(if *b { "on" } else { "off" }).into()],
                 None => vec![],
@@ -594,6 +600,7 @@ impl Command {
             Self::LyricsSeek => LYRICS_SEEK_CMD,
             Self::JukeboxToggle => JUKEBOX_TOGGLE_CMD,
             Self::JukeboxView(_) => JUKEBOX_VIEW_CMD,
+            Self::PitchView(_) => PITCH_VIEW_CMD,
             Self::JukeboxBounce => JUKEBOX_BOUNCE_CMD,
             Self::JukeboxSeekToBeat => JUKEBOX_SEEK_CMD,
             Self::JukeboxSettings => JUKEBOX_SETTINGS_CMD,
@@ -1218,6 +1225,19 @@ pub fn parse(input: &str) -> Result<Vec<Command>, CommandParseError> {
                         }
                     },
                 },
+                PITCH_VIEW_CMD => match args.first().copied() {
+                    None => Command::PitchView(None),
+                    Some(arg) => match PitchMode::from_name(arg) {
+                        Some(mode) => Command::PitchView(Some(mode)),
+                        None => {
+                            return Err(E::BadEnumArg {
+                                arg: arg.into(),
+                                accept: PitchMode::ALL.iter().map(|m| m.name().into()).collect(),
+                                optional: true,
+                            });
+                        }
+                    },
+                },
                 JUKEBOX_BOUNCE_CMD => Command::JukeboxBounce,
                 JUKEBOX_SEEK_CMD => Command::JukeboxSeekToBeat,
                 JUKEBOX_SETTINGS_CMD => Command::JukeboxSettings,
@@ -1598,6 +1618,25 @@ mod tests {
                 }
                 other => panic!("jukeboxview {bad}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn parses_pitchview_with_and_without_a_mode() {
+        use crate::spectrum::PitchMode;
+        let cycle = parse("pitchview").unwrap();
+        assert!(matches!(cycle.as_slice(), [Command::PitchView(None)]));
+        assert_eq!(cycle[0].to_string(), "pitchview");
+        for mode in PitchMode::ALL {
+            let set = parse(&format!("pitchview {}", mode.name())).unwrap();
+            assert!(matches!(set.as_slice(), [Command::PitchView(Some(m))] if *m == mode));
+            assert_eq!(set[0].to_string(), format!("pitchview {}", mode.name()));
+        }
+        match parse("pitchview radial") {
+            Err(CommandParseError::BadEnumArg { accept, .. }) => {
+                assert_eq!(accept, ["pitch", "spectrum"]);
+            }
+            other => panic!("pitchview radial: {other:?}"),
         }
     }
 

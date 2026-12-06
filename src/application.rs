@@ -316,7 +316,7 @@ impl Application {
 
         let jukeboxview =
             ui::jukebox::JukeboxView::new(jukebox.clone(), queue.clone(), configuration.clone());
-        let pitchview = ui::pitch::PitchView::new(pitch_feed, &configuration);
+        let pitchview = ui::pitch::PitchView::new(pitch_feed, spectrum_feed, &configuration);
 
         let status = ui::statusbar::StatusBar::new(
             queue.clone(),

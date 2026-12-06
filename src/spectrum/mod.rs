@@ -14,6 +14,38 @@ const MAX_DELAY_MS: u64 = 2000;
 /// Delay between the audio entering the tap and the bars that show it.
 const DEFAULT_DELAY_MS: u64 = 100;
 
+/// What the Pitch screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PitchMode {
+    /// The twelve pitch classes of the track.
+    Pitch,
+    /// A live spectrum of the played audio.
+    Spectrum,
+}
+
+impl PitchMode {
+    pub const ALL: [Self; 2] = [Self::Pitch, Self::Spectrum];
+
+    /// The name `:pitchview <name>` takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pitch => "pitch",
+            Self::Spectrum => "spectrum",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == s)
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Pitch => Self::Spectrum,
+            Self::Spectrum => Self::Pitch,
+        }
+    }
+}
+
 /// How long the feed holds tapped audio back, so the bars line up with what is heard.
 pub fn spectrum_delay(c: &JukeboxConfig) -> Duration {
     let ms = match c.spectrum_delay_ms {

@@ -61,6 +61,7 @@ macro_rules! unsupported_commands {
             | Command::LyricsCopyAll
             | Command::LyricsSeek
             | Command::JukeboxView(_)
+            | Command::PitchView(_)
             | Command::JukeboxBounce
             | Command::JukeboxSeekToBeat
             | Command::JukeboxSettings
@@ -1207,6 +1208,7 @@ mod tests {
             Command::LyricsCopyAll,
             Command::LyricsSeek,
             Command::JukeboxView(None),
+            Command::PitchView(None),
             Command::JukeboxBounce,
             Command::JukeboxSeekToBeat,
             Command::JukeboxSettings,
