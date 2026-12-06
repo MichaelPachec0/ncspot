@@ -1136,6 +1136,24 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn backend_name_follows_the_configuration() {
+        let with = |backend: Option<&str>| {
+            let cfg = config::Config::new_for_test_with_values(config::ConfigValues {
+                backend: backend.map(String::from),
+                ..Default::default()
+            });
+            Spotify::new_for_test(cfg, EventManager::new_for_test())
+        };
+        // "pipe" is always compiled into librespot.
+        assert_eq!(with(Some("pipe")).backend_name(), "pipe");
+        assert_eq!(
+            with(None).backend_name(),
+            librespot_playback::audio_backend::BACKENDS[0].0
+        );
+        assert_eq!(with(Some("no-such-backend")).backend_name(), "");
+    }
+
     fn reconnect_action_per_state() {
         assert_eq!(reconnect_action(true, false), ReconnectAction::SendShutdown);
         assert_eq!(reconnect_action(true, true), ReconnectAction::SendShutdown);
