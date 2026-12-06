@@ -20,10 +20,8 @@ leave it alone.
   and by 1.1 more while still calibrating) only when the input was all zeros. The C
   cavacore 0.9.1 raises it only when the input is not silent, so quiet input fills the
   height and silence leaves the sensitivity alone. The test is now `!is_silent`.
-
-## Known differences from the C cavacore, not changed
-
-- `execute` copies new samples to the front of the input buffer in order; the C version
-  reverses them. With stereo input this puts the second sample of each frame (the right
-  channel of interleaved L,R audio) into the crate's first ("left") output half. ncspot
-  maps the halves itself.
+- src/lib.rs, `Cava::execute`: new samples were copied to the front of the input buffer
+  in order, so each chunk ran forward while the chunks ran newest first, and every chunk
+  edge broke the waveform (a tone grew a skirt of several percent on the bars below it).
+  They are now copied in reversed, newest sample first, as the C cavacore does. That also
+  puts the left channel of interleaved L,R audio in the first output half, as in C.

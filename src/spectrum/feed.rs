@@ -109,8 +109,8 @@ impl Analyzer {
             self.out = self.cava.make_output();
             return vec![0.0; 2 * self.per_channel];
         }
-        // cavacore reads odd samples (the right channel) into its first half.
-        let (right, left) = self.out.split_at(self.per_channel);
+        // cavacore gives the left channel in its first half, the right in its second.
+        let (left, right) = self.out.split_at(self.per_channel);
         left.iter()
             .rev()
             .chain(right)
@@ -409,6 +409,30 @@ mod tests {
         let (high_l, high_r) = peaks(2000.0);
         assert!(low_l < high_l, "left: 60 Hz at {low_l}, 2 kHz at {high_l}");
         assert!(low_r < high_r, "right: 60 Hz at {low_r}, 2 kHz at {high_r}");
+    }
+
+    #[test]
+    fn a_tone_leaves_no_skirt_below_its_peak() {
+        let mut a = Analyzer::new(16);
+        let mut bars = Vec::new();
+        // One continuous sine fed in ticks, so no chunk edge breaks its phase.
+        for piece in tone(true, true, 30 * 1470).chunks(2 * 1470) {
+            bars = a.feed(piece);
+        }
+        let (l, r) = bars.split_at(16);
+        for (name, half) in [
+            ("left", l.iter().rev().copied().collect::<Vec<_>>()),
+            ("right", r.to_vec()),
+        ] {
+            let peak = half.iter().position(|b| *b == max(&half)).unwrap();
+            assert!(peak >= 2, "{name}: peak at {peak}: {bars:?}");
+            for (i, b) in half[..peak - 1].iter().enumerate() {
+                assert!(
+                    *b < 0.02,
+                    "{name}: band {i} at {b}, peak at {peak}: {bars:?}"
+                );
+            }
+        }
     }
 
     #[test]

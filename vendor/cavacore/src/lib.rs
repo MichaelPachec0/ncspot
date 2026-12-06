@@ -78,7 +78,13 @@ impl Cava {
             let input_buffer_len = self.input_buffer.len();
             self.input_buffer
                 .copy_within(..input_buffer_len - input.len(), input.len());
-            self.input_buffer[..input.len()].copy_from_slice(input);
+            // newest sample first, as C cavacore fills its buffer
+            for (dst, src) in self.input_buffer[..input.len()]
+                .iter_mut()
+                .zip(input.iter().rev())
+            {
+                *dst = *src;
+            }
         }
 
         // fill the bass, mid and treble buffers
