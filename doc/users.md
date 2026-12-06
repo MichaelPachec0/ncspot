@@ -249,7 +249,8 @@ It is text only and works with the jukebox on or off.
 
 The screen has two modes. Pitch shows Spotify's analysis of the track. Spectrum shows a live,
 cava-style spectrum of the audio ncspot plays, mirrored so the lows meet in the centre; it
-works for any track, including local files and episodes, and follows the volume setting. The
+works for any track, including local files and episodes. The bars adjust their own
+sensitivity, so quiet tracks and a low volume still fill the height after a moment. The
 screen starts in Pitch and keeps the mode you pick for the rest of the session.
 
 | Key          | Command                                  |
