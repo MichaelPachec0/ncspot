@@ -538,13 +538,17 @@ mod tests {
         use crate::{Cava, CavaBuilder};
         use std::num::NonZeroUsize;
 
-        /// A cava with 16 bars per channel after one `execute` on a stereo 1 kHz tone.
-        fn run(autosens: bool) -> (Cava, Box<[f64]>) {
-            let mut cava = CavaBuilder::default()
+        /// A cava with 16 bars per channel.
+        fn build(autosens: bool) -> Cava {
+            CavaBuilder::default()
                 .bars_per_channel(NonZeroUsize::new(16).unwrap())
                 .enable_autosens(autosens)
                 .build()
-                .unwrap();
+                .unwrap()
+        }
+
+        /// One `execute` of a stereo 1 kHz tone at half the 16-bit range.
+        fn feed_tone(cava: &mut Cava) -> Box<[f64]> {
             let mut out = cava.make_output();
             let input: Vec<f64> = (0..2 * 4096)
                 .map(|i| {
@@ -553,7 +557,30 @@ mod tests {
                 })
                 .collect();
             cava.execute(&input, &mut out);
+            out
+        }
+
+        /// A cava with 16 bars per channel after one `execute` on a stereo 1 kHz tone.
+        fn run(autosens: bool) -> (Cava, Box<[f64]>) {
+            let mut cava = build(autosens);
+            let out = feed_tone(&mut cava);
             (cava, out)
+        }
+
+        fn top(out: &[f64]) -> f64 {
+            out.iter().copied().fold(0., f64::max)
+        }
+
+        /// A fresh autosens cava after its first `execute` of the tone, with `sens` set so the
+        /// output peaks at `peak` (from a fresh state the output is the analysis times
+        /// `sens`), and the `sens` it started from.
+        fn peaking_at(peak: f64) -> (Cava, Box<[f64]>, f64) {
+            let (_, out) = run(true);
+            let mut cava = build(true);
+            let sens = peak / top(&out);
+            cava.sens = sens;
+            let out = feed_tone(&mut cava);
+            (cava, out, sens)
         }
 
         #[test]
@@ -570,6 +597,31 @@ mod tests {
                     "bar {n}: {mem} != {want}"
                 );
             }
+        }
+
+        #[test]
+        fn damping_above_the_top_counts_the_distance_as_zero() {
+            let (cava, out, _) = peaking_at(1.02);
+            assert!((top(&out) - 1.02).abs() < 1e-9, "{out:?}");
+            for (n, (mem, v)) in cava.cava_mem.iter().zip(out.iter()).enumerate() {
+                if *v > 1. {
+                    // diff = max(1 - out, 0) = 0, so div = 1.
+                    let want = v * (1. - 1. / 20.);
+                    assert!((mem - want).abs() <= 1e-12, "bar {n}: {mem} != {want}");
+                }
+            }
+        }
+
+        #[test]
+        fn overshoot_is_decided_on_the_undamped_output() {
+            // The output tops 1 while its damped memory, 1.02 * 0.95, stays under it: C
+            // cavacore 0.9.1 still counts that as an overshoot and lowers the sensitivity.
+            let (cava, out, sens) = peaking_at(1.02);
+            assert!(cava.cava_mem.iter().all(|m| *m < 1.), "{:?}", cava.cava_mem);
+            assert!(out.iter().any(|v| *v > 1.), "{out:?}");
+            let want = sens * 0.98;
+            assert!((cava.sens - want).abs() <= 1e-12, "{} != {want}", cava.sens);
+            assert!(!cava.init_sens);
         }
 
         #[test]
