@@ -925,7 +925,15 @@ class RadioScenarioTest(unittest.TestCase):
     def test_the_explicit_only_scenarios_are_in_neither_default_list(self):
         self.assertEqual(
             drive.EXPLICIT_ONLY,
-            {"radio", "radio_area_off", "browse", "browse_area_off", "related"},
+            {
+                "radio",
+                "radio_area_off",
+                "browse",
+                "browse_area_off",
+                "related",
+                "pitch",
+                "spectrum",
+            },
         )
         for play in (False, True):
             names = drive.default_names(play)
