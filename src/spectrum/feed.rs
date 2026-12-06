@@ -153,38 +153,24 @@ impl Analyzer {
     }
 }
 
-/// The clock-free part of the spectrum feed: bars, the take-once drawn flag and the redraw
-/// and park rules. Every method takes the time from its caller.
-pub(crate) struct SpectrumCore {
-    analyzer: Analyzer,
+/// What the view reports about its draws: shared with the UI thread, so it holds only cheap
+/// state. Every method takes the time from its caller.
+pub(crate) struct Draws {
     /// Bars per channel the last draw asked for.
     wanted: usize,
-    bars: Vec<f32>,
-    /// The bars at the last trigger.
-    triggered: Vec<f32>,
-    /// The last tick that brought samples.
-    last_audio: Option<Instant>,
     /// Set by a draw, taken by a trigger.
     drawn: bool,
     /// The last draw; `None` before the first, which counts as long ago.
     last_drawn: Option<Instant>,
-    last_trigger: Option<Instant>,
 }
 
-impl SpectrumCore {
-    /// A parked core that was never drawn; the first draw sets the bar count.
+impl Draws {
+    /// Never drawn; the first draw sets the bar count.
     pub(crate) fn new() -> Self {
-        let analyzer = Analyzer::new(1);
-        let wanted = analyzer.per_channel();
         Self {
-            analyzer,
-            wanted,
-            bars: vec![0.0; 2 * wanted],
-            triggered: Vec::new(),
-            last_audio: None,
+            wanted: 1,
             drawn: false,
             last_drawn: None,
-            last_trigger: None,
         }
     }
 
@@ -201,16 +187,52 @@ impl SpectrumCore {
             .is_none_or(|drawn| at.saturating_duration_since(drawn) >= PARK_AFTER)
     }
 
-    /// Drop the analyzer state and show flat bars.
+    /// Bars per channel the view wants.
+    pub(crate) fn wanted(&self) -> usize {
+        self.wanted
+    }
+}
+
+/// The clock-free part of the spectrum feed, owned by its thread: the analyzer, the bars and
+/// the redraw rules. Every method takes the time from its caller.
+pub(crate) struct SpectrumCore {
+    analyzer: Analyzer,
+    /// A park asked for a fresh analyzer on the next tick.
+    reset: bool,
+    bars: Vec<f32>,
+    /// The bars at the last trigger.
+    triggered: Vec<f32>,
+    /// The last tick that brought samples.
+    last_audio: Option<Instant>,
+    last_trigger: Option<Instant>,
+}
+
+impl SpectrumCore {
+    pub(crate) fn new() -> Self {
+        let analyzer = Analyzer::new(1);
+        let bars = vec![0.0; 2 * analyzer.per_channel()];
+        Self {
+            analyzer,
+            reset: false,
+            bars,
+            triggered: Vec::new(),
+            last_audio: None,
+            last_trigger: None,
+        }
+    }
+
+    /// Show flat bars and drop the analyzer state before the next tick. Cheap: the new
+    /// analyzer is built by [Self::analyse].
     pub(crate) fn park(&mut self) {
-        self.analyzer = Analyzer::new(self.wanted);
+        self.reset = true;
         self.bars = vec![0.0; 2 * self.analyzer.per_channel()];
     }
 
-    /// Feed `samples` and return whether the view should redraw.
-    pub(crate) fn tick(&mut self, playing: bool, samples: &[f64], at: Instant) -> bool {
-        if self.wanted != self.analyzer.per_channel() {
-            self.analyzer = Analyzer::new(self.wanted);
+    /// Feed `samples` for `wanted` bars per channel. The heavy part of a tick.
+    pub(crate) fn analyse(&mut self, playing: bool, samples: &[f64], at: Instant, wanted: usize) {
+        if self.reset || wanted != self.analyzer.per_channel() {
+            self.analyzer = Analyzer::new(wanted);
+            self.reset = false;
         }
         if !samples.is_empty() {
             self.last_audio = Some(at);
@@ -226,7 +248,10 @@ impl SpectrumCore {
         } else {
             self.analyzer.feed(samples)
         };
+    }
 
+    /// Whether the view should redraw after [Self::analyse]; a redraw takes the drawn flag.
+    pub(crate) fn decide(&mut self, playing: bool, draws: &mut Draws, at: Instant) -> bool {
         let moved = self.bars.len() != self.triggered.len()
             || self
                 .bars
@@ -237,9 +262,9 @@ impl SpectrumCore {
             && self
                 .last_trigger
                 .is_none_or(|last| at.saturating_duration_since(last) >= KEEP_ALIVE);
-        let trigger = self.drawn && (moved || keep_alive);
+        let trigger = draws.drawn && (moved || keep_alive);
         if trigger {
-            self.drawn = false;
+            draws.drawn = false;
             self.last_trigger = Some(at);
             self.triggered.clone_from(&self.bars);
         }
@@ -251,8 +276,9 @@ impl SpectrumCore {
     }
 }
 
+/// The state the UI thread touches; the feed thread never analyses while holding it.
 struct Shared {
-    core: SpectrumCore,
+    draws: Draws,
     closed: bool,
 }
 
@@ -301,15 +327,13 @@ impl SpectrumFeed {
         tick: Duration,
         trigger: Box<dyn Fn() + Send>,
     ) -> Arc<Self> {
-        let core = SpectrumCore::new();
-        let published = RwLock::new(core.bars());
         let inner = Arc::new(Inner {
             shared: Mutex::new(Shared {
-                core,
+                draws: Draws::new(),
                 closed: false,
             }),
             wake: Condvar::new(),
-            published,
+            published: RwLock::new(SpectrumCore::new().bars()),
         });
         let feed = Arc::new(Self {
             inner: inner.clone(),
@@ -328,7 +352,7 @@ impl SpectrumFeed {
         self.inner
             .shared
             .lock()
-            .core
+            .draws
             .drawn(display_bars, Instant::now());
         self.inner.wake.notify_all();
     }
@@ -347,39 +371,39 @@ fn run(
     tick: Duration,
     trigger: &dyn Fn(),
 ) {
+    let mut core = SpectrumCore::new();
     // Whether the park work (tap off, flat bars) was done since the last draw.
     let mut parked = false;
     loop {
-        {
+        let wanted = {
             let mut shared = inner.shared.lock();
             loop {
                 if shared.closed {
                     tap.set_active(false);
                     return;
                 }
-                if !shared.core.should_park(Instant::now()) {
+                if !shared.draws.should_park(Instant::now()) {
                     break;
                 }
                 if !parked {
                     tap.set_active(false);
-                    shared.core.park();
-                    *inner.published.write() = shared.core.bars();
+                    core.park();
+                    *inner.published.write() = core.bars();
                     parked = true;
                 }
                 inner.wake.wait(&mut shared);
             }
-        }
+            shared.draws.wanted()
+        };
         parked = false;
         tap.set_active(true);
         let at = Instant::now();
         let samples = tap.take_due(at.checked_sub(delay).unwrap_or(at));
         let is_playing = playing();
-        let redraw = {
-            let mut shared = inner.shared.lock();
-            let redraw = shared.core.tick(is_playing, &samples, at);
-            *inner.published.write() = shared.core.bars();
-            redraw
-        };
+        // The analysis runs without the shared lock, so a draw never waits for it.
+        core.analyse(is_playing, &samples, at, wanted);
+        *inner.published.write() = core.bars();
+        let redraw = core.decide(is_playing, &mut inner.shared.lock().draws, at);
         if redraw {
             trigger();
         }
@@ -394,6 +418,34 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// The core and the draw state, ticked as the feed thread ticks them.
+    struct Ticker {
+        core: SpectrumCore,
+        draws: Draws,
+    }
+
+    impl Ticker {
+        fn new() -> Self {
+            Self {
+                core: SpectrumCore::new(),
+                draws: Draws::new(),
+            }
+        }
+
+        fn drawn(&mut self, display_bars: usize, at: Instant) {
+            self.draws.drawn(display_bars, at);
+        }
+
+        fn tick(&mut self, playing: bool, samples: &[f64], at: Instant) -> bool {
+            self.core.analyse(playing, samples, at, self.draws.wanted());
+            self.core.decide(playing, &mut self.draws, at)
+        }
+
+        fn bars(&self) -> Vec<f32> {
+            self.core.bars()
+        }
     }
 
     /// `frames` of a sine at `freq` Hz, interleaved L,R at 44100 Hz, on the chosen channels.
@@ -586,7 +638,7 @@ mod tests {
 
     #[test]
     fn bar_count_follows_the_draw() {
-        let mut core = SpectrumCore::new();
+        let mut core = Ticker::new();
         let t0 = Instant::now();
         core.drawn(20, t0);
         core.tick(true, &[], t0);
@@ -603,7 +655,7 @@ mod tests {
 
     #[test]
     fn trigger_needs_a_draw_and_a_change() {
-        let mut core = SpectrumCore::new();
+        let mut core = Ticker::new();
         let t0 = Instant::now();
         assert!(!core.tick(true, &tone(true, true, 1470), t0));
         let t1 = t0 + ms(33);
@@ -616,7 +668,7 @@ mod tests {
     #[test]
     fn keep_alive_while_playing_even_when_flat() {
         for playing in [true, false] {
-            let mut core = SpectrumCore::new();
+            let mut core = Ticker::new();
             let t0 = Instant::now();
             core.drawn(16, t0);
             // The first tick after a draw shows the new bar count.
@@ -630,14 +682,14 @@ mod tests {
 
     #[test]
     fn resume_after_pause_is_no_louder_than_before() {
-        let mut core = SpectrumCore::new();
+        let mut core = Ticker::new();
         let mut at = Instant::now();
         core.drawn(16, at);
         let mut before = 0.0f64;
         for i in 0..90 {
             core.tick(true, &tone(true, true, 1470), at);
             if i >= 60 {
-                before = before.max(core.analyzer.raw_max());
+                before = before.max(core.core.analyzer.raw_max());
             }
             at += ms(33);
         }
@@ -648,7 +700,7 @@ mod tests {
         let mut resumed = Vec::new();
         for _ in 0..10 {
             core.tick(true, &tone(true, true, 1470), at);
-            resumed.push(core.analyzer.raw_max());
+            resumed.push(core.core.analyzer.raw_max());
             at += ms(33);
         }
         // The pause leaves the sensitivity alone: no louder than before, and the bars climb
@@ -671,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_tone_in_bursts_leaves_no_skirt_below_its_peak() {
-        let mut core = SpectrumCore::new();
+        let mut core = Ticker::new();
         let mut at = Instant::now();
         core.drawn(32, at);
         // 100 ms bursts of one continuous sine, each followed by two ticks with nothing due,
@@ -698,7 +750,7 @@ mod tests {
     #[test]
     fn bars_fall_when_paused_or_when_audio_stops_coming() {
         for playing in [false, true] {
-            let mut core = SpectrumCore::new();
+            let mut core = Ticker::new();
             let mut at = Instant::now();
             core.drawn(16, at);
             for _ in 0..30 {
@@ -720,24 +772,24 @@ mod tests {
 
     #[test]
     fn parks_without_draws() {
-        let mut core = SpectrumCore::new();
+        let mut core = Ticker::new();
         let t0 = Instant::now();
-        assert!(core.should_park(t0));
+        assert!(core.draws.should_park(t0));
         core.drawn(16, t0);
-        assert!(!core.should_park(t0 + ms(499)));
-        assert!(core.should_park(t0 + ms(500)));
+        assert!(!core.draws.should_park(t0 + ms(499)));
+        assert!(core.draws.should_park(t0 + ms(500)));
     }
 
     #[test]
     fn park_zeroes_the_bars() {
-        let mut core = SpectrumCore::new();
+        let mut core = Ticker::new();
         let t0 = Instant::now();
         core.drawn(16, t0);
         for i in 0..10 {
             core.tick(true, &tone(true, true, 1470), t0 + ms(33 * i));
         }
         assert!(max(&core.bars()) > 0.0);
-        core.park();
+        core.core.park();
         assert_eq!(core.bars(), vec![0.0; 16]);
     }
 
