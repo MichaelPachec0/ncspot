@@ -203,6 +203,9 @@ pub struct JukeboxConfig {
     pub graphics_max_px: Option<usize>,
     /// Bars of the Pitch view: "gapped" (default) or "dense".
     pub pitch_bars: Option<String>,
+    /// Milliseconds the spectrum waits before showing audio, to match what is heard
+    /// (default 100, 0 to 2000).
+    pub spectrum_delay_ms: Option<u64>,
     // Anti-loop.
     pub break_loops: Option<bool>,
     pub loop_threshold: Option<usize>,

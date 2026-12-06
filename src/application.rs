@@ -246,6 +246,14 @@ impl Application {
             event_manager.clone(),
             configuration.clone(),
         );
+        let spectrum_feed = crate::spectrum::feed::SpectrumFeed::new(
+            spotify.spectrum_tap(),
+            spotify.clone(),
+            event_manager.clone(),
+            crate::spectrum::spectrum_delay(
+                &configuration.values().jukebox.clone().unwrap_or_default(),
+            ),
+        );
         let jukebox = crate::jukebox::Jukebox::new(
             queue.clone(),
             jukebox_analysis,

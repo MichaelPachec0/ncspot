@@ -2,9 +2,18 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cavacore::{Cava, CavaBuilder, Channels, SampleRate};
+use parking_lot::{Condvar, Mutex, RwLock};
+
+use crate::events::EventManager;
+use crate::spectrum::SpectrumTap;
+use crate::spotify::{PlayerEvent, Spotify};
+
+/// Time between two ticks of the feed thread.
+const TICK: Duration = Duration::from_millis(33);
 
 /// Most interleaved samples handed to cavacore in one call: its input buffer size.
 const MAX_CHUNK: usize = 16_384;
@@ -194,6 +203,138 @@ impl SpectrumCore {
 
     pub(crate) fn bars(&self) -> Vec<f32> {
         self.bars.clone()
+    }
+}
+
+struct Shared {
+    core: SpectrumCore,
+    closed: bool,
+}
+
+struct Inner {
+    shared: Mutex<Shared>,
+    wake: Condvar,
+    published: RwLock<Vec<f32>>,
+}
+
+/// The spectrum feed: a thread that takes the tapped audio once it is `delay` old, turns it
+/// into bars every 33 ms and asks for a redraw only while the view keeps drawing. Without
+/// draws it parks and switches the tap off, so a hidden view costs nothing.
+pub struct SpectrumFeed {
+    inner: Arc<Inner>,
+}
+
+impl Drop for SpectrumFeed {
+    fn drop(&mut self) {
+        self.inner.shared.lock().closed = true;
+        self.inner.wake.notify_all();
+    }
+}
+
+impl SpectrumFeed {
+    pub fn new(
+        tap: Arc<SpectrumTap>,
+        spotify: Spotify,
+        events: EventManager,
+        delay: Duration,
+    ) -> Arc<Self> {
+        let playing = move || matches!(spotify.get_current_status(), PlayerEvent::Playing(_));
+        Self::spawn(
+            tap,
+            Box::new(playing),
+            delay,
+            Box::new(move || events.trigger()),
+        )
+    }
+
+    fn spawn(
+        tap: Arc<SpectrumTap>,
+        playing: Box<dyn Fn() -> bool + Send>,
+        delay: Duration,
+        trigger: Box<dyn Fn() + Send>,
+    ) -> Arc<Self> {
+        let core = SpectrumCore::new();
+        let published = RwLock::new(core.bars());
+        let inner = Arc::new(Inner {
+            shared: Mutex::new(Shared {
+                core,
+                closed: false,
+            }),
+            wake: Condvar::new(),
+            published,
+        });
+        let feed = Arc::new(Self {
+            inner: inner.clone(),
+        });
+        let spawned = std::thread::Builder::new()
+            .name("spectrum-feed".into())
+            .spawn(move || run(&inner, &tap, &*playing, delay, &*trigger));
+        if let Err(e) = spawned {
+            log::error!("could not start the spectrum feed thread: {e}");
+        }
+        feed
+    }
+
+    /// The view drew `display_bars` columns of bars.
+    pub fn note_drawn(&self, display_bars: usize) {
+        self.inner
+            .shared
+            .lock()
+            .core
+            .drawn(display_bars, Instant::now());
+        self.inner.wake.notify_all();
+    }
+
+    /// The latest bars, left half then right half, each 0..=1.
+    pub fn bars(&self) -> Vec<f32> {
+        self.inner.published.read().clone()
+    }
+}
+
+fn run(
+    inner: &Inner,
+    tap: &SpectrumTap,
+    playing: &dyn Fn() -> bool,
+    delay: Duration,
+    trigger: &dyn Fn(),
+) {
+    // Whether the park work (tap off, flat bars) was done since the last draw.
+    let mut parked = false;
+    loop {
+        {
+            let mut shared = inner.shared.lock();
+            loop {
+                if shared.closed {
+                    tap.set_active(false);
+                    return;
+                }
+                if !shared.core.should_park(Instant::now()) {
+                    break;
+                }
+                if !parked {
+                    tap.set_active(false);
+                    shared.core.park();
+                    *inner.published.write() = shared.core.bars();
+                    parked = true;
+                }
+                inner.wake.wait(&mut shared);
+            }
+        }
+        parked = false;
+        tap.set_active(true);
+        let at = Instant::now();
+        let samples = tap.take_due(at.checked_sub(delay).unwrap_or(at));
+        let is_playing = playing();
+        let redraw = {
+            let mut shared = inner.shared.lock();
+            let redraw = shared.core.tick(is_playing, &samples, at);
+            *inner.published.write() = shared.core.bars();
+            redraw
+        };
+        if redraw {
+            trigger();
+        }
+        std::thread::sleep(TICK);
     }
 }
 
@@ -388,5 +529,75 @@ mod tests {
         assert!(max(&core.bars()) > 0.0);
         core.park();
         assert_eq!(core.bars(), vec![0.0; 16]);
+    }
+
+    /// Poll `cond` every 10 ms until it holds or `limit` passes.
+    fn wait_for(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(ms(10));
+        }
+        cond()
+    }
+
+    fn spawn_feed(
+        delay: Duration,
+    ) -> (
+        Arc<SpectrumFeed>,
+        Arc<SpectrumTap>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let tap = SpectrumTap::new();
+        let triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = triggered.clone();
+        let feed = SpectrumFeed::spawn(
+            tap.clone(),
+            Box::new(|| true),
+            delay,
+            Box::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst)),
+        );
+        (feed, tap, triggered)
+    }
+
+    #[test]
+    fn feed_activates_the_tap_only_while_drawn() {
+        let (feed, tap, _) = spawn_feed(Duration::ZERO);
+        std::thread::sleep(ms(100));
+        assert!(!tap.is_active());
+        feed.note_drawn(16);
+        assert!(wait_for(ms(1000), || tap.is_active()));
+        tap.push(&tone(true, true, 1470), Instant::now());
+        assert!(wait_for(ms(2000), || !tap.is_active()));
+        assert!(tap.take_due(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn feed_publishes_bars_from_due_samples() {
+        let (feed, tap, triggered) = spawn_feed(Duration::ZERO);
+        let ok = wait_for(ms(2000), || {
+            feed.note_drawn(16);
+            tap.push(&tone(true, true, 1470), Instant::now());
+            let bars = feed.bars();
+            bars.len() == 16 && max(&bars) > 0.1
+        });
+        assert!(ok, "{:?}", feed.bars());
+        assert!(triggered.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn feed_holds_samples_until_the_delay() {
+        let (feed, tap, _) = spawn_feed(ms(300));
+        feed.note_drawn(16);
+        assert!(wait_for(ms(1000), || tap.is_active()));
+        tap.push(&tone(true, true, 4410), Instant::now());
+        let start = Instant::now();
+        while start.elapsed() < ms(200) {
+            feed.note_drawn(16);
+            assert!(max(&feed.bars()) == 0.0, "{:?}", feed.bars());
+            std::thread::sleep(ms(30));
+        }
     }
 }
