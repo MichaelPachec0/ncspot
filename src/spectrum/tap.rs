@@ -16,8 +16,12 @@ pub const TAP_CAPACITY: usize = 220_500;
 /// Interleaved samples played per second: stereo at 44100 Hz.
 const SAMPLES_PER_SEC: u64 = 88_200;
 /// How far a paced stamp may run ahead of its write time: above the 93 to 125 ms bursts
-/// in which ALSA and PipeWire take audio, so their pacing survives, while a larger backend
-/// buffer or clock drift can not push the stamps further from the sound.
+/// in which ALSA and PipeWire take audio, so their pacing survives. It bounds how far the
+/// stamps run ahead of the write time, so drift cannot accumulate. With a backend buffer
+/// over 150 ms the bars lead the sound by about the buffer minus 150 ms, which
+/// `spectrum_delay_ms` compensates. Known limitation: a backend burst over about 300 ms
+/// (none is known in librespot db65eb1) would leave ticks with nothing due, so they feed
+/// zeros (AUDIO_GAP).
 const MAX_LEAD: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
