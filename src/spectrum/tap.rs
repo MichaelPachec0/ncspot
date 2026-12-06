@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use librespot_playback::audio_backend::{Sink, SinkResult};
@@ -24,15 +24,12 @@ const MAX_LEAD: Duration = Duration::from_millis(150);
 struct Buffer {
     chunks: VecDeque<(Instant, Vec<f64>)>,
     samples: usize,
-    /// When the last chunk pushed ends at the playback rate.
-    played_until: Option<Instant>,
 }
 
 impl Buffer {
     fn clear(&mut self) {
         self.chunks.clear();
         self.samples = 0;
-        self.played_until = None;
     }
 }
 
@@ -45,6 +42,12 @@ fn play_time(samples: usize) -> Duration {
 pub struct SpectrumTap {
     active: AtomicBool,
     buffer: Mutex<Buffer>,
+    /// The time pacing counts from.
+    epoch: Instant,
+    /// When the last chunk pushed ends at the playback rate, as nanoseconds after `epoch`
+    /// plus one; 0 before the first chunk. Kept outside the buffer, so a chunk skipped while
+    /// the buffer is busy still moves it on.
+    played_until: AtomicU64,
     /// Tests set this to switch the tap off inside the next push, just before it locks.
     #[cfg(test)]
     off_before_lock: AtomicBool,
@@ -55,6 +58,8 @@ impl SpectrumTap {
         Arc::new(Self {
             active: AtomicBool::new(false),
             buffer: Mutex::new(Buffer::default()),
+            epoch: Instant::now(),
+            played_until: AtomicU64::new(0),
             #[cfg(test)]
             off_before_lock: AtomicBool::new(false),
         })
@@ -64,7 +69,9 @@ impl SpectrumTap {
     pub fn set_active(&self, on: bool) {
         self.active.store(on, Ordering::Relaxed);
         if !on {
-            self.buffer.lock().clear();
+            let mut buffer = self.buffer.lock();
+            buffer.clear();
+            self.played_until.store(0, Ordering::Relaxed);
         }
     }
 
@@ -72,10 +79,23 @@ impl SpectrumTap {
         self.active.load(Ordering::Relaxed)
     }
 
+    /// The stamp of a chunk of `len` samples written at `at`, moving the pacing on past it.
+    fn pace(&self, at: Instant, len: usize) -> Instant {
+        let at = match self.played_until.load(Ordering::Relaxed) {
+            0 => at,
+            n => (self.epoch + Duration::from_nanos(n - 1)).clamp(at, at + MAX_LEAD),
+        };
+        let end = (at + play_time(len)).saturating_duration_since(self.epoch);
+        let end = u64::try_from(end.as_nanos()).unwrap_or(u64::MAX - 1);
+        self.played_until.store(end + 1, Ordering::Relaxed);
+        at
+    }
+
     /// Store `samples` as written at `at`. Audio backends write in bursts, so a chunk is
     /// stamped no earlier than the end of the one before it, which releases the audio at the
-    /// rate it plays, but never more than [MAX_LEAD] after `at`. Does nothing unless active, and skips the chunk when the buffer is busy:
-    /// the audio thread never waits. The oldest samples go first when the buffer is full.
+    /// rate it plays, but never more than [MAX_LEAD] after `at`. Does nothing unless active,
+    /// and skips the chunk when the buffer is busy, though its play time still counts: the
+    /// audio thread never waits. The oldest samples go first when the buffer is full.
     pub fn push(&self, samples: &[f64], at: Instant) {
         if !self.is_active() || samples.is_empty() {
             return;
@@ -84,6 +104,7 @@ impl SpectrumTap {
         if self.off_before_lock.swap(false, Ordering::Relaxed) {
             self.set_active(false);
         }
+        let at = self.pace(at, samples.len());
         let Some(mut buffer) = self.buffer.try_lock() else {
             return;
         };
@@ -91,10 +112,6 @@ impl SpectrumTap {
         if !self.is_active() {
             return;
         }
-        let at = buffer
-            .played_until
-            .map_or(at, |until| until.clamp(at, at + MAX_LEAD));
-        buffer.played_until = Some(at + play_time(samples.len()));
         let kept = if samples.len() > TAP_CAPACITY {
             &samples[samples.len() - TAP_CAPACITY..]
         } else {
@@ -220,6 +237,27 @@ mod tests {
         let got = tap.take_due(t0 + MAX_LEAD);
         assert_eq!(got.len(), 9 * 4410);
         assert_eq!(got[8 * 4410], 9.0);
+    }
+
+    #[test]
+    fn a_chunk_skipped_while_busy_still_advances_the_pacing() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        tap.push(&[1.0; 4410], t0);
+        {
+            // The feed thread holds the buffer, so this chunk is skipped.
+            let _busy = tap.buffer.lock();
+            tap.push(&[2.0; 4410], t0);
+        }
+        tap.push(&[3.0; 4410], t0);
+        assert_eq!(tap.take_due(t0), vec![1.0; 4410]);
+        // The third chunk plays after the skipped one, 100 ms in.
+        assert!(tap.take_due(t0 + Duration::from_millis(99)).is_empty());
+        assert_eq!(
+            tap.take_due(t0 + Duration::from_millis(100)),
+            vec![3.0; 4410]
+        );
     }
 
     #[test]
