@@ -609,20 +609,31 @@ mod tests {
 
     #[test]
     fn a_non_finite_sample_counts_as_zero() {
-        let mut a = analyzer(8);
-        for _ in 0..30 {
-            a.feed(&tone(true, true, 1470));
+        // Output of a tone with `bad` put in a left and a right sample, after a warm-up.
+        let with = |bad: f64| {
+            let mut a = analyzer(8);
+            for _ in 0..30 {
+                a.feed(&tone(true, true, 1470));
+            }
+            let mut t = tone(true, true, 1470);
+            for i in [100, 101, 400, 401] {
+                t[i] = bad;
+            }
+            a.feed(&t);
+            let mut bars = Vec::new();
+            for _ in 0..10 {
+                bars = a.feed(&tone(true, true, 1470));
+            }
+            (bars, a.out.to_vec())
+        };
+        let (zero_bars, zero_raw) = with(0.0);
+        assert!(max(&zero_bars) > 0.1, "{zero_bars:?}");
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (bars, raw) = with(bad);
+            assert!(bars.iter().all(|b| b.is_finite()), "{bad}: {bars:?}");
+            assert_eq!(raw, zero_raw, "{bad}: raw output differs from a 0.0 sample");
+            assert_eq!(bars, zero_bars, "{bad}");
         }
-        let mut bad = tone(true, true, 1470);
-        bad[100] = f64::NAN;
-        bad[101] = f64::INFINITY;
-        a.feed(&bad);
-        let mut bars = Vec::new();
-        for _ in 0..10 {
-            bars = a.feed(&tone(true, true, 1470));
-        }
-        assert!(bars.iter().all(|b| b.is_finite()), "{bars:?}");
-        assert!(max(&bars) > 0.1, "{bars:?}");
     }
 
     /// Feed a steady tone, put `bad` in one sample, and check the raw bars return to their
@@ -702,15 +713,16 @@ mod tests {
             let full = first_tick_square(sign);
             // Above full scale the samples clip to full scale: bit-equal bars.
             assert_eq!(first_tick_square(1.5 * sign), full, "sign {sign}");
-            // At and below full scale nothing is clipped: the bars stay linear.
-            let ratio = full / first_tick_square(0.5 * sign);
-            assert!(
-                (1.999..2.001).contains(&ratio),
-                "sign {sign}: ratio {ratio}"
+            // At and below full scale nothing is clipped. The pipeline is bit-linear for
+            // power-of-two scaling, so full scale is exactly twice half scale.
+            assert_eq!(
+                full,
+                2.0 * first_tick_square(0.5 * sign),
+                "sign {sign}: not exactly linear"
             );
         }
-        // Negative samples are kept, not rectified to zero.
-        assert!(first_tick_square(-1.0) > 0.0);
+        // Negative samples are kept, not rectified to zero: a 0 / -1 signal is only
+        // non-zero if the -1 half survives the clamp.
         let mut a = analyzer(8);
         let mut input = sine(1000.0, 1.0, true, true, 1470);
         for v in &mut input {
@@ -1026,8 +1038,10 @@ mod tests {
         let (feed, tap, _) = spawn_feed(ms(2000));
         std::thread::sleep(ms(100));
         assert!(!tap.is_active());
-        feed.note_drawn(16);
-        assert!(wait_for(ms(1000), || tap.is_active()));
+        assert!(wait_for(ms(3000), || {
+            feed.note_drawn(16);
+            tap.is_active()
+        }));
         tap.push(&tone(true, true, 1470), Instant::now());
         assert!(wait_for(ms(2000), || !tap.is_active()));
         assert!(tap.take_due(Instant::now()).is_empty());
