@@ -5,8 +5,8 @@ https://github.com/TornaxO7/cavacore-rs (archived). LICENSE and README.md are co
 unchanged from the published package, src/ is the published source with the local changes
 listed below, and Cargo.toml is the package's original manifest (Cargo.toml.orig).
 
-The crate is excluded from the ncspot workspace, so `cargo fmt` and the workspace lints
-leave it alone.
+The crate is excluded from the ncspot workspace, so the workspace lints do not apply to
+it. A top-level `cargo fmt` still formats it, as it follows path dependencies.
 
 ## Local changes
 
@@ -34,9 +34,14 @@ leave it alone.
 
 ## Running the vendored tests
 
-The crate is outside the workspace, so `cargo test` at the top does not run its tests:
+The crate is outside the workspace, so `cargo test` at the top does not run its tests.
+Run them from the top of the ncspot tree:
 
-    cargo test --offline --manifest-path vendor/cavacore/Cargo.toml
+    CARGO_TARGET_DIR=target cargo test --offline --manifest-path vendor/cavacore/Cargo.toml
+
+`CARGO_TARGET_DIR=target` keeps the build in ncspot's ignored `target/` directory. A
+`Cargo.lock` that cargo may write next to the crate's manifest is ignored by
+vendor/cavacore/.gitignore; it is not part of the vendored crate and can be deleted.
 
 ## Known differences from C cavacore 0.9.1
 
