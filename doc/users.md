@@ -935,7 +935,8 @@ pitch_bars = "gapped"
 # Spectrum mode of the Pitch view: hold the bars back by this many milliseconds so they
 # match what you hear (0 to 2000; values over 2000 are clamped to 2000 with a warning, and
 # a negative value is a configuration error). Without a delay the bars lead the sound by
-# roughly the size of the audio backend's buffer; this delay makes up for it.
+# roughly the size of the audio backend's buffer; this delay makes up for it. Read at
+# startup: restart ncspot to apply a change.
 spectrum_delay_ms = 100
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
@@ -958,7 +959,8 @@ later version without notice.
 ```toml
 [experimental]
 # Milliseconds between two updates of the spectrum on the Pitch screen (16 to 100; out of
-# range values are clamped with a warning). Lower is smoother and costs more CPU.
+# range values are clamped with a warning, and a negative value is a configuration error).
+# Lower is smoother and costs more CPU. Read at startup: restart ncspot to apply a change.
 spectrum_tick_ms = 33
 ```
 
