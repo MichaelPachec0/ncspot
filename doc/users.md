@@ -934,7 +934,8 @@ pitch_bars = "gapped"
 
 # Spectrum mode of the Pitch view: hold the bars back by this many milliseconds so they
 # match what you hear (0 to 2000; values over 2000 are clamped to 2000 with a warning, and
-# a negative value is a configuration error).
+# a negative value is a configuration error). Without a delay the bars lead the sound by
+# roughly the size of the audio backend's buffer; this delay makes up for it.
 spectrum_delay_ms = 100
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that

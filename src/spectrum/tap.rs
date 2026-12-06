@@ -15,6 +15,10 @@ use parking_lot::Mutex;
 pub const TAP_CAPACITY: usize = 220_500;
 /// Interleaved samples played per second: stereo at 44100 Hz.
 const SAMPLES_PER_SEC: u64 = 88_200;
+/// How far a paced stamp may run ahead of its write time: above the 93 to 125 ms bursts
+/// in which ALSA and PipeWire take audio, so their pacing survives, while a larger backend
+/// buffer or clock drift can not push the stamps further from the sound.
+const MAX_LEAD: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 struct Buffer {
@@ -65,7 +69,7 @@ impl SpectrumTap {
 
     /// Store `samples` as written at `at`. Audio backends write in bursts, so a chunk is
     /// stamped no earlier than the end of the one before it, which releases the audio at the
-    /// rate it plays. Does nothing unless active, and skips the chunk when the buffer is busy:
+    /// rate it plays, but never more than [MAX_LEAD] after `at`. Does nothing unless active, and skips the chunk when the buffer is busy:
     /// the audio thread never waits. The oldest samples go first when the buffer is full.
     pub fn push(&self, samples: &[f64], at: Instant) {
         if !self.is_active() || samples.is_empty() {
@@ -78,7 +82,9 @@ impl SpectrumTap {
         if !self.is_active() {
             return;
         }
-        let at = buffer.played_until.map_or(at, |until| until.max(at));
+        let at = buffer
+            .played_until
+            .map_or(at, |until| until.clamp(at, at + MAX_LEAD));
         buffer.played_until = Some(at + play_time(samples.len()));
         let kept = if samples.len() > TAP_CAPACITY {
             &samples[samples.len() - TAP_CAPACITY..]
@@ -188,6 +194,23 @@ mod tests {
             tap.take_due(t0 + Duration::from_millis(50)),
             vec![2.0; 4410]
         );
+    }
+
+    #[test]
+    fn paced_stamps_run_at_most_max_lead_ahead() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        // Ten 50 ms chunks written at one instant: half a second of audio in one burst.
+        for i in 0..10 {
+            tap.push(&[f64::from(i); 4410], t0);
+        }
+        // Pacing still holds for the first chunks.
+        assert_eq!(tap.take_due(t0), vec![0.0; 4410]);
+        // Everything is due once MAX_LEAD has passed.
+        let got = tap.take_due(t0 + MAX_LEAD);
+        assert_eq!(got.len(), 9 * 4410);
+        assert_eq!(got[8 * 4410], 9.0);
     }
 
     #[test]
