@@ -79,6 +79,12 @@ impl Analyzer {
         self.per_channel
     }
 
+    /// The loudest bar of the last tick before the clamp to 0..=1.
+    #[cfg(test)]
+    fn raw_max(&self) -> f64 {
+        self.out.iter().copied().fold(0.0, f64::max)
+    }
+
     /// Analyse interleaved L,R samples at 44100 Hz and return `2 * per_channel` display
     /// bars in 0..=1. An empty slice counts as one tick of silence.
     pub fn feed(&mut self, samples: &[f64]) -> Vec<f32> {
@@ -140,7 +146,6 @@ pub(crate) struct SpectrumCore {
     bars: Vec<f32>,
     /// The bars at the last trigger.
     triggered: Vec<f32>,
-    playing: bool,
     /// The last tick that brought samples.
     last_audio: Option<Instant>,
     /// Set by a draw, taken by a trigger.
@@ -160,7 +165,6 @@ impl SpectrumCore {
             wanted,
             bars: vec![0.0; 2 * wanted],
             triggered: Vec::new(),
-            playing: false,
             last_audio: None,
             drawn: false,
             last_drawn: None,
@@ -189,12 +193,9 @@ impl SpectrumCore {
 
     /// Feed `samples` and return whether the view should redraw.
     pub(crate) fn tick(&mut self, playing: bool, samples: &[f64], at: Instant) -> bool {
-        // A fresh analyzer on resume, so the sensitivity raised during the pause does not
-        // blow the first bars up.
-        if self.wanted != self.analyzer.per_channel() || (playing && !self.playing) {
+        if self.wanted != self.analyzer.per_channel() {
             self.analyzer = Analyzer::new(self.wanted);
         }
-        self.playing = playing;
         if !samples.is_empty() {
             self.last_audio = Some(at);
         }
@@ -576,23 +577,38 @@ mod tests {
     }
 
     #[test]
-    fn resume_after_pause_rebuilds_the_analyzer() {
+    fn resume_after_pause_is_no_louder_than_before() {
         let mut core = SpectrumCore::new();
         let mut at = Instant::now();
         core.drawn(16, at);
-        let mut before = 0.0f32;
-        for _ in 0..60 {
+        let mut before = 0.0f64;
+        for i in 0..90 {
             core.tick(true, &tone(true, true, 1470), at);
-            before = before.max(max(&core.bars()));
+            if i >= 60 {
+                before = before.max(core.analyzer.raw_max());
+            }
             at += ms(33);
         }
         for _ in 0..300 {
             core.tick(false, &[], at);
             at += ms(33);
         }
-        core.tick(true, &tone(true, true, 1470), at);
-        let resumed = max(&core.bars());
-        assert!(resumed <= before + 0.05, "{resumed} > {before} + 0.05");
+        let mut resumed = Vec::new();
+        for _ in 0..10 {
+            core.tick(true, &tone(true, true, 1470), at);
+            resumed.push(core.analyzer.raw_max());
+            at += ms(33);
+        }
+        // The pause leaves the sensitivity alone: no louder than before, and the bars climb
+        // back from the flat pause instead of calibrating from scratch.
+        assert!(
+            resumed.iter().all(|r| *r <= before),
+            "before {before}, resumed {resumed:?}"
+        );
+        assert!(
+            resumed[9] >= 0.75 * before,
+            "before {before}, resumed {resumed:?}"
+        );
     }
 
     /// The two halves of `bars`, each from the lows outwards.
