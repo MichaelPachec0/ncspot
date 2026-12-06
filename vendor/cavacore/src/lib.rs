@@ -230,6 +230,11 @@ impl Cava {
             *out += self.cava_mem[n] * self.noise_reduction;
             self.cava_mem[n] = *out;
             if self.enable_autosens {
+                // damp the memory the more, the nearer the bar is to the top, as C cavacore
+                let diff = (1. - *out).max(0.);
+                let div = 1. / (diff + 1.);
+                self.cava_mem[n] *= 1. - div / 20.;
+
                 // check if we overshoot target height
                 if *out > 1. {
                     is_overshooting = true;
@@ -529,6 +534,52 @@ fn compute_hann_window(buffer_size: usize) -> Box<[f64]> {
 
 #[cfg(test)]
 mod tests {
+    mod damping {
+        use crate::{Cava, CavaBuilder};
+        use std::num::NonZeroUsize;
+
+        /// A cava with 16 bars per channel after one `execute` on a stereo 1 kHz tone.
+        fn run(autosens: bool) -> (Cava, Box<[f64]>) {
+            let mut cava = CavaBuilder::default()
+                .bars_per_channel(NonZeroUsize::new(16).unwrap())
+                .enable_autosens(autosens)
+                .build()
+                .unwrap();
+            let mut out = cava.make_output();
+            let input: Vec<f64> = (0..2 * 4096)
+                .map(|i| {
+                    let t = (i / 2) as f64 / 44_100.;
+                    16_384. * (2. * std::f64::consts::PI * 1_000. * t).sin()
+                })
+                .collect();
+            cava.execute(&input, &mut out);
+            (cava, out)
+        }
+
+        #[test]
+        fn autosens_damps_the_memory_like_c() {
+            let (cava, out) = run(true);
+            assert!(out.iter().any(|v| *v > 0.), "{out:?}");
+            for (n, (mem, v)) in cava.cava_mem.iter().zip(out.iter()).enumerate() {
+                // C cavacore 0.9.1: diff = 1 - out, at least 0; div = 1 / (diff + 1);
+                // cava_mem[n] = out * (1 - div / 20), the output itself left undamped.
+                let div = 1. / ((1. - v).max(0.) + 1.);
+                let want = v * (1. - div / 20.);
+                assert!(
+                    (mem - want).abs() <= 1e-12 * want.abs().max(1.),
+                    "bar {n}: {mem} != {want}"
+                );
+            }
+        }
+
+        #[test]
+        fn without_autosens_the_memory_is_the_output() {
+            let (cava, out) = run(false);
+            assert!(out.iter().any(|v| *v > 0.), "{out:?}");
+            assert_eq!(&cava.cava_mem[..], &out[..]);
+        }
+    }
+
     mod audio_data {
         use crate::AudioData;
 

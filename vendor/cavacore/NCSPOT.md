@@ -25,6 +25,18 @@ leave it alone.
   edge broke the waveform (a tone grew a skirt of several percent on the bars below it).
   They are now copied in reversed, newest sample first, as the C cavacore does. That also
   puts the left channel of interleaved L,R audio in the first output half, as in C.
+- src/lib.rs, `Cava::execute`, automatic sensitivity: the crate did not damp the smoothing
+  memory. As in C cavacore 0.9.1, with autosens on each bar's memory is now
+  `out * (1 - div / 20)` with `div = 1 / (max(1 - out, 0) + 1)`, so it decays faster the
+  nearer the bar is to the top; the output itself is left undamped.
+- src/lib.rs, tests: `tests::damping` checks the memory against that formula with autosens
+  on, and that it equals the output with autosens off.
+
+## Running the vendored tests
+
+The crate is outside the workspace, so `cargo test` at the top does not run its tests:
+
+    cargo test --offline --manifest-path vendor/cavacore/Cargo.toml
 
 ## Known differences from C cavacore 0.9.1
 
@@ -33,5 +45,3 @@ leave it alone.
 - The frame rate estimate divides in floating point; C divides the integers
   `rate * channels * frame_skip / new_samples` before converting, so the estimate and the
   fall speed derived from it differ slightly.
-- C damps the smoothing memory under autosens (`cava_mem[n] *= 1 - div / 20`, stronger as a
-  bar nears the top). This crate does not.
