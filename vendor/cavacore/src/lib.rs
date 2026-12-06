@@ -336,7 +336,7 @@ impl CavaBuilder {
                 // BASS
                 bar_buffer[n] = 1;
                 buffer_lower_cut_off[n] =
-                    relative_cut_off[n] as u32 * (left.in_bass.len() as u32 / 2);
+                    (relative_cut_off[n] * (left.in_bass.len() as u32 / 2) as f64) as u32;
                 bass_cut_off_bar += 1;
                 treble_cut_off_bar += 1;
                 if bass_cut_off_bar > 0 {
@@ -350,14 +350,14 @@ impl CavaBuilder {
                 // MID
                 bar_buffer[n] = 2;
                 buffer_lower_cut_off[n] =
-                    relative_cut_off[n] as u32 * (left.in_mid.len() as u32 / 2);
+                    (relative_cut_off[n] * (left.in_mid.len() as u32 / 2) as f64) as u32;
                 treble_cut_off_bar += 1;
 
                 if (treble_cut_off_bar - bass_cut_off_bar) == 1 {
                     first_bar = true;
                     if n > 0 {
                         buffer_upper_cut_off[n - 1] =
-                            relative_cut_off[n] as u32 * (left.in_bass.len() as u32 / 2);
+                            (relative_cut_off[n] * (left.in_bass.len() as u32 / 2) as f64) as u32;
                     }
                 } else {
                     first_bar = false;
@@ -370,13 +370,13 @@ impl CavaBuilder {
                 // TREBLE
                 bar_buffer[n] = 3;
                 buffer_lower_cut_off[n] =
-                    relative_cut_off[n] as u32 * (left.in_treble.len() as u32 / 2);
+                    (relative_cut_off[n] * (left.in_treble.len() as u32 / 2) as f64) as u32;
                 first_treble_bar += 1;
                 if first_treble_bar == 1 {
                     first_bar = true;
                     if n > 0 {
                         buffer_upper_cut_off[n - 1] =
-                            relative_cut_off[n] as u32 * (left.in_mid.len() as u32 / 2);
+                            (relative_cut_off[n] * (left.in_mid.len() as u32 / 2) as f64) as u32;
                     }
                 } else {
                     first_bar = false;

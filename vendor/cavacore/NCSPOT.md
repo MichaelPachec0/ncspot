@@ -10,4 +10,16 @@ leave it alone.
 
 ## Local changes
 
-None yet.
+- src/lib.rs, `CavaBuilder::build`: the five FFT cut-off computations
+  (`buffer_lower_cut_off` for bass, mid and treble, and the two `buffer_upper_cut_off`
+  at a band change) cast the fraction `relative_cut_off[n]` to `u32` before multiplying
+  by the half buffer size, which made it 0. Every bar then covered about one FFT bin from
+  the bottom of its band. They now multiply in f64 and cast after, as cava's C
+  cavacore does.
+
+## Known differences from the C cavacore, not changed
+
+- `execute` copies new samples to the front of the input buffer in order; the C version
+  reverses them. With stereo input this puts the second sample of each frame (the right
+  channel of interleaved L,R audio) into the crate's first ("left") output half. ncspot
+  maps the halves itself.
