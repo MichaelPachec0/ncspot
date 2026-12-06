@@ -227,20 +227,51 @@ mod tests {
     }
 
     #[test]
-    fn paced_stamps_run_at_most_max_lead_ahead() {
+    fn a_125_ms_burst_keeps_its_exact_pacing() {
         let tap = SpectrumTap::new();
         tap.set_active(true);
         let t0 = Instant::now();
-        // Ten 50 ms chunks written at one instant: half a second of audio in one burst.
+        // Five 25 ms chunks (2205 interleaved samples each) written at one instant.
+        for i in 0..5 {
+            tap.push(&[f64::from(i); 2205], t0);
+        }
+        for i in 0..5u64 {
+            let due = t0 + Duration::from_millis(25 * i);
+            if i > 0 {
+                assert!(
+                    tap.take_due(due - Duration::from_millis(1)).is_empty(),
+                    "chunk {i} came early"
+                );
+            }
+            assert_eq!(tap.take_due(due), vec![i as f64; 2205], "chunk {i}");
+        }
+    }
+
+    #[test]
+    fn paced_stamps_run_at_most_150_ms_ahead() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        // Ten 50 ms chunks written at one instant: paced offsets 0, 50, ... 450 ms.
         for i in 0..10 {
             tap.push(&[f64::from(i); 4410], t0);
         }
-        // Pacing still holds for the first chunks.
         assert_eq!(tap.take_due(t0), vec![0.0; 4410]);
-        // Everything is due once MAX_LEAD has passed.
-        let got = tap.take_due(t0 + MAX_LEAD);
-        assert_eq!(got.len(), 9 * 4410);
-        assert_eq!(got[8 * 4410], 9.0);
+        assert_eq!(
+            tap.take_due(t0 + Duration::from_millis(50)),
+            vec![1.0; 4410]
+        );
+        assert_eq!(
+            tap.take_due(t0 + Duration::from_millis(100)),
+            vec![2.0; 4410]
+        );
+        // Nothing past the 150 ms cap is due before 150 ms.
+        assert!(tap.take_due(t0 + Duration::from_millis(149)).is_empty());
+        // Chunk 3 is paced to 150 ms and chunks 4 to 9 are capped to it.
+        let got = tap.take_due(t0 + Duration::from_millis(150));
+        assert_eq!(got.len(), 7 * 4410);
+        assert_eq!(got[0], 3.0);
+        assert_eq!(got[6 * 4410], 9.0);
     }
 
     #[test]
