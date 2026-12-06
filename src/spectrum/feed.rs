@@ -619,7 +619,8 @@ mod tests {
 
     #[test]
     fn feed_activates_the_tap_only_while_drawn() {
-        let (feed, tap, _) = spawn_feed(Duration::ZERO);
+        // A delay past PARK_AFTER keeps the pushed chunk buffered until the feed parks.
+        let (feed, tap, _) = spawn_feed(ms(2000));
         std::thread::sleep(ms(100));
         assert!(!tap.is_active());
         feed.note_drawn(16);
