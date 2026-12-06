@@ -457,8 +457,6 @@ dependencies = [
 [[package]]
 name = "cavacore"
 version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4af5842f6acd914bc77bc38889823d50bde12a921bef1cf3ee06e39d3994930"
 dependencies = [
  "bounded-integer",
  "realfft",
