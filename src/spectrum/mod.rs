@@ -11,8 +11,21 @@ use crate::config::{ExperimentalConfig, JukeboxConfig};
 
 /// Longest accepted `[jukebox] spectrum_delay_ms`.
 const MAX_DELAY_MS: u64 = 2000;
-/// Delay between the audio entering the tap and the bars that show it.
+/// Default delay for an audio backend without a measurement.
 const DEFAULT_DELAY_MS: u64 = 100;
+
+/// Default delay between the audio entering the tap and the bars that show it, by the audio
+/// backend in use. Measured on PipeWire 1.6.11 as the time from the tap's paced stamp until
+/// the audio leaves the graph (alsa 477 ms, rodio 555 ms, pulseaudio 2 ms) plus about 21 ms
+/// of speaker buffer. Other setups differ; users tune `spectrum_delay_ms`.
+fn default_delay_ms(backend: &str) -> u64 {
+    match backend {
+        "alsa" => 500,
+        "rodio" => 575,
+        "pulseaudio" => 25,
+        _ => DEFAULT_DELAY_MS,
+    }
+}
 /// Accepted `[experimental] spectrum_tick_ms`.
 const MIN_TICK_MS: u64 = 16;
 const MAX_TICK_MS: u64 = 100;
@@ -51,9 +64,11 @@ impl PitchMode {
 }
 
 /// How long the feed holds tapped audio back, so the bars line up with what is heard.
-pub fn spectrum_delay(c: &JukeboxConfig) -> Duration {
+/// `backend` is the name of the audio backend in use; it picks the default when
+/// `spectrum_delay_ms` is not set.
+pub fn spectrum_delay(c: &JukeboxConfig, backend: &str) -> Duration {
     let ms = match c.spectrum_delay_ms {
-        None => DEFAULT_DELAY_MS,
+        None => default_delay_ms(backend),
         Some(v) if v > MAX_DELAY_MS => {
             log::warn!("spectrum_delay_ms {v} is over {MAX_DELAY_MS}, using {MAX_DELAY_MS}");
             MAX_DELAY_MS
@@ -84,15 +99,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spectrum_delay_defaults_and_clamps() {
+    fn spectrum_delay_defaults_per_backend() {
+        let c = JukeboxConfig::default();
+        let ms = |b| spectrum_delay(&c, b);
+        assert_eq!(ms("alsa"), Duration::from_millis(500));
+        assert_eq!(ms("rodio"), Duration::from_millis(575));
+        assert_eq!(ms("pulseaudio"), Duration::from_millis(25));
+        assert_eq!(ms("portaudio"), Duration::from_millis(100));
+        assert_eq!(ms(""), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn spectrum_delay_explicit_value_wins_and_clamps() {
         let c = |v| JukeboxConfig {
             spectrum_delay_ms: v,
             ..Default::default()
         };
-        assert_eq!(spectrum_delay(&c(None)), Duration::from_millis(100));
-        assert_eq!(spectrum_delay(&c(Some(0))), Duration::ZERO);
-        assert_eq!(spectrum_delay(&c(Some(2000))), Duration::from_millis(2000));
-        assert_eq!(spectrum_delay(&c(Some(9000))), Duration::from_millis(2000));
+        for b in ["alsa", "rodio", "pulseaudio", "portaudio"] {
+            assert_eq!(spectrum_delay(&c(Some(0)), b), Duration::ZERO);
+            assert_eq!(spectrum_delay(&c(Some(40)), b), Duration::from_millis(40));
+            assert_eq!(
+                spectrum_delay(&c(Some(2000)), b),
+                Duration::from_millis(2000)
+            );
+            assert_eq!(
+                spectrum_delay(&c(Some(9000)), b),
+                Duration::from_millis(2000)
+            );
+        }
     }
 
     #[test]

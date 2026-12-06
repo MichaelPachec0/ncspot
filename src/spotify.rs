@@ -434,24 +434,38 @@ impl Spotify {
         session.connect(credentials, true).await.map(|_| session)
     }
 
+    /// Pick the audio backend: the named one, else librespot's first.
+    fn select_backend(
+        desired_backend: Option<&str>,
+    ) -> Result<&'static (&'static str, SinkBuilder), Box<dyn Error>> {
+        if let Some(name) = desired_backend {
+            audio_backend::BACKENDS
+                .iter()
+                .find(|backend| name == backend.0)
+                .ok_or_else(|| {
+                    format!(r#"configured audio backend "{name}" can't be found"#).into()
+                })
+        } else {
+            audio_backend::BACKENDS
+                .first()
+                .ok_or_else(|| "no available audio backends found".into())
+        }
+    }
+
+    /// The name of the audio backend the worker initialises, chosen the same way as
+    /// `init_backend`; empty if there is none.
+    pub fn backend_name(&self) -> &'static str {
+        Self::select_backend(self.cfg.values().backend.as_deref())
+            .map(|b| b.0)
+            .unwrap_or("")
+    }
+
     /// Create and initialize the requested audio backend.
     ///
     /// With several backends compiled in and none configured, librespot's own order decides:
     /// ALSA comes before PulseAudio.
     fn init_backend(desired_backend: Option<String>) -> Result<SinkBuilder, Box<dyn Error>> {
-        let backend = if let Some(name) = desired_backend {
-            audio_backend::BACKENDS
-                .iter()
-                .find(|backend| name == backend.0)
-                .ok_or(format!(
-                    r#"configured audio backend "{name}" can't be found"#
-                ))?
-        } else {
-            audio_backend::BACKENDS
-                .first()
-                .ok_or("no available audio backends found")?
-        };
-
+        let backend = Self::select_backend(desired_backend.as_deref())?;
         let backend_name = backend.0;
 
         info!("Initializing audio backend {backend_name}");

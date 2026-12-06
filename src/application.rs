@@ -252,6 +252,7 @@ impl Application {
             event_manager.clone(),
             crate::spectrum::spectrum_delay(
                 &configuration.values().jukebox.clone().unwrap_or_default(),
+                spotify.backend_name(),
             ),
             crate::spectrum::spectrum_tick(
                 &configuration
