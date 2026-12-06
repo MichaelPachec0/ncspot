@@ -45,6 +45,9 @@ fn play_time(samples: usize) -> Duration {
 pub struct SpectrumTap {
     active: AtomicBool,
     buffer: Mutex<Buffer>,
+    /// Tests set this to switch the tap off inside the next push, just before it locks.
+    #[cfg(test)]
+    off_before_lock: AtomicBool,
 }
 
 impl SpectrumTap {
@@ -52,6 +55,8 @@ impl SpectrumTap {
         Arc::new(Self {
             active: AtomicBool::new(false),
             buffer: Mutex::new(Buffer::default()),
+            #[cfg(test)]
+            off_before_lock: AtomicBool::new(false),
         })
     }
 
@@ -74,6 +79,10 @@ impl SpectrumTap {
     pub fn push(&self, samples: &[f64], at: Instant) {
         if !self.is_active() || samples.is_empty() {
             return;
+        }
+        #[cfg(test)]
+        if self.off_before_lock.swap(false, Ordering::Relaxed) {
+            self.set_active(false);
         }
         let Some(mut buffer) = self.buffer.try_lock() else {
             return;
@@ -254,6 +263,17 @@ mod tests {
         let chunk: Vec<f64> = (0..TAP_CAPACITY + 10).map(|i| i as f64).collect();
         tap.push(&chunk, t0);
         assert_eq!(tap.take_due(t0), chunk[10..]);
+    }
+
+    #[test]
+    fn a_deactivation_racing_a_push_leaves_nothing_behind() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        // The tap is switched off after push saw it on, before push takes the buffer.
+        tap.off_before_lock.store(true, Ordering::Relaxed);
+        tap.push(&[1.0, 1.0], Instant::now());
+        assert!(!tap.is_active());
+        assert!(tap.take_due(Instant::now()).is_empty());
     }
 
     #[test]

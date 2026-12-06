@@ -54,8 +54,8 @@ impl View for PitchView {
         let (w, h) = (printer.size.x, printer.size.y);
         // Too small shows only a message, so the feeds have nothing to update.
         if self.mode == PitchMode::Spectrum {
-            if fits(w, h) {
-                self.spectrum.note_drawn(spectrum_bar_count(self.bars, w));
+            if let Some(n) = spectrum_drawn_bars(self.bars, w, h) {
+                self.spectrum.note_drawn(n);
             }
             let lines = spectrum_lines(&self.spectrum.bars(), self.bars, w, h);
             if lines.len() == 1 && lines[0] == TOO_SMALL {
@@ -225,6 +225,12 @@ fn bar_origin(layout: PitchBars, width: usize, n: usize) -> (usize, usize) {
 /// How many spectrum bars to draw: an even count, so both halves match.
 fn spectrum_bar_count(layout: PitchBars, width: usize) -> usize {
     (bar_count(layout, width) & !1).min(SPECTRUM_MAX_BARS)
+}
+
+/// The bar count a spectrum draw of a `width` x `height` area reports to the feed; `None`
+/// when the area is too small, so a hidden or tiny view lets the feed park.
+fn spectrum_drawn_bars(layout: PitchBars, width: usize, height: usize) -> Option<usize> {
+    fits(width, height).then(|| spectrum_bar_count(layout, width))
 }
 
 /// The rows of the spectrum for a `width` x `height` area: every row holds bars, top row
@@ -482,6 +488,14 @@ mod pitch_tests {
         assert_eq!(spectrum_bar_count(PitchBars::Dense, 41), 40);
         assert_eq!(spectrum_bar_count(PitchBars::Dense, 5000), 1026);
         assert_eq!(spectrum_bar_count(PitchBars::Gapped, 35), 12);
+    }
+
+    #[test]
+    fn a_too_small_spectrum_reports_no_draw() {
+        assert_eq!(spectrum_drawn_bars(PitchBars::Gapped, 35, 3), Some(12));
+        assert_eq!(spectrum_drawn_bars(PitchBars::Dense, 41, 3), Some(40));
+        assert_eq!(spectrum_drawn_bars(PitchBars::Gapped, 34, 3), None);
+        assert_eq!(spectrum_drawn_bars(PitchBars::Dense, 41, 2), None);
     }
 
     #[test]

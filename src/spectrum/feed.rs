@@ -836,6 +836,58 @@ mod tests {
         }
     }
 
+    /// A ticker that played a tone for 30 ticks of 33 ms, and the time of the last of them.
+    fn after_a_tone() -> (Ticker, Instant) {
+        let mut core = Ticker::new();
+        let mut at = Instant::now();
+        core.drawn(16, at);
+        for _ in 0..30 {
+            at += ms(33);
+            core.tick(true, &tone(true, true, 1470), at);
+        }
+        (core, at)
+    }
+
+    /// Interleaved zeros the core feeds for one silent 33 ms tick.
+    const TICK_SILENCE: usize = 2 * 1455;
+
+    #[test]
+    fn a_stall_while_playing_feeds_silence_after_the_gap() {
+        let (mut core, last) = after_a_tone();
+        let before = max(&core.bars());
+        assert!(before > 0.1, "{before}");
+        // Up to the gap the ticks hold; the gap boundary itself still holds.
+        for at in [33, 66, 99, 132, 150] {
+            core.tick(true, &[], last + ms(at));
+            assert_eq!(core.core.analyzer.last_fed, 0, "{at} ms");
+        }
+        // Past it the stalled audio counts as silence and the bars fall.
+        for at in (183..=396).step_by(33) {
+            core.tick(true, &[], last + ms(at));
+            assert_eq!(core.core.analyzer.last_fed, TICK_SILENCE, "{at} ms");
+        }
+        let after = max(&core.bars());
+        assert!(after < 0.95 * before, "before {before}, after {after}");
+    }
+
+    #[test]
+    fn the_first_empty_tick_while_paused_feeds_silence() {
+        let (mut core, last) = after_a_tone();
+        core.tick(false, &[], last + ms(33));
+        assert_eq!(core.core.analyzer.last_fed, TICK_SILENCE);
+    }
+
+    #[test]
+    fn the_first_tick_after_a_park_starts_from_a_fresh_analyzer() {
+        let (mut core, last) = after_a_tone();
+        assert!(max(&core.bars()) > 0.1, "{:?}", core.bars());
+        core.core.park();
+        // Same bar count, so only the park can ask for the fresh analyzer: silence into a
+        // fresh one gives flat bars, into the old one the bars would still be falling.
+        core.tick(false, &[], last + ms(33));
+        assert_eq!(core.bars(), vec![0.0; 16]);
+    }
+
     #[test]
     fn parks_without_draws() {
         let mut core = Ticker::new();
@@ -915,6 +967,28 @@ mod tests {
         });
         assert!(ok, "{:?}", feed.bars());
         assert!(triggered.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_parked_feed_publishes_flat_bars() {
+        let (feed, tap, _) = spawn_feed(Duration::ZERO);
+        let loud = wait_for(ms(2000), || {
+            feed.note_drawn(16);
+            tap.push(&tone(true, true, 1470), Instant::now());
+            max(&feed.bars()) > 0.1
+        });
+        assert!(loud, "{:?}", feed.bars());
+        // No more draws: the bars stay up while audio comes, until the feed parks.
+        let parked = wait_for(ms(2000), || {
+            tap.push(&tone(true, true, 1470), Instant::now());
+            !tap.is_active()
+        });
+        assert!(parked);
+        assert!(
+            wait_for(ms(500), || feed.bars() == vec![0.0; 16]),
+            "{:?}",
+            feed.bars()
+        );
     }
 
     #[test]
