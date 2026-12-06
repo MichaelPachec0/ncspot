@@ -27,6 +27,7 @@ free accounts.
 - Support for a lot of platforms
 - Vim keybindings out of the box
 - IPC socket for remote control
+- Visualizers: the Eternal Jukebox and a Pitch screen with a live cava-style spectrum
 
 ## Installation
 ncspot is available on macOS (Homebrew), Windows (Scoop, WinGet), Linux (native package, Flathub and

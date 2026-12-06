@@ -1,9 +1,9 @@
 # cavacore, vendored for ncspot
 
 Source: the crates.io package cavacore 2.0.2 (MIT, see LICENSE), upstream
-https://github.com/TornaxO7/cavacore-rs (archived). LICENSE, README.md and src/ are
-copied unchanged from the published package; Cargo.toml is the package's original
-manifest (Cargo.toml.orig).
+https://github.com/TornaxO7/cavacore-rs (archived). LICENSE and README.md are copied
+unchanged from the published package, src/ is the published source with the local changes
+listed below, and Cargo.toml is the package's original manifest (Cargo.toml.orig).
 
 The crate is excluded from the ncspot workspace, so `cargo fmt` and the workspace lints
 leave it alone.
@@ -25,3 +25,13 @@ leave it alone.
   edge broke the waveform (a tone grew a skirt of several percent on the bars below it).
   They are now copied in reversed, newest sample first, as the C cavacore does. That also
   puts the left channel of interleaved L,R audio in the first output half, as in C.
+
+## Known differences from C cavacore 0.9.1
+
+- The cut-off frequencies are computed in f64; C uses f32, so a bar edge that falls
+  right on an FFT bin boundary can land one bin apart.
+- The frame rate estimate divides in floating point; C divides the integers
+  `rate * channels * frame_skip / new_samples` before converting, so the estimate and the
+  fall speed derived from it differ slightly.
+- C damps the smoothing memory under autosens (`cava_mem[n] *= 1 - div / 20`, stronger as a
+  bar nears the top). This crate does not.

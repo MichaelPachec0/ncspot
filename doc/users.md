@@ -249,7 +249,7 @@ It is text only and works with the jukebox on or off.
 
 The screen has two modes. Pitch shows Spotify's analysis of the track. Spectrum shows a live,
 cava-style spectrum of the audio ncspot plays, mirrored so the lows meet in the centre; it
-works for any track, including local files and episodes. The bars adjust their own
+works for every track and episode, with or without an analysis. The bars adjust their own
 sensitivity, so quiet tracks and a low volume still fill the height after a moment. The
 screen starts in Pitch and keeps the mode you pick for the rest of the session.
 
@@ -422,6 +422,7 @@ Possible configuration values are:
 | `[keybindings]`                 | Custom keybindings                                             | See [custom keybindings](#custom-keybindings)                                         |                     |
 | `[lyrics]`                      | Lyrics feature settings                                        | See [lyrics settings](#lyrics-settings)                                               |                     |
 | `[jukebox]`                     | Eternal Jukebox settings                                       | See [jukebox settings](#jukebox-settings)                                             |                     |
+| `[experimental]`                | Settings that may change or go away                            | See [experimental settings](#experimental-settings)                                   |                     |
 | `ap_port`                       | Set ap-port for librespot (for restrictive firewalls)          | `80`, `443`, `4070`                                                                   |                     |
 | `client_id`                     | Personal Spotify Web API client ID                             | 32 hex characters, see [personal client ID](#personal-web-api-client-id)              |                     |
 | `internal_api`                  | Use Spotify's internal API for metadata, Web API as fallback   | `true`, `false`                                                                       | `true`              |
@@ -932,7 +933,8 @@ graphics = true
 pitch_bars = "gapped"
 
 # Spectrum mode of the Pitch view: hold the bars back by this many milliseconds so they
-# match what you hear (0 to 2000; out of range values are clamped with a warning).
+# match what you hear (0 to 2000; values over 2000 are clamped to 2000 with a warning, and
+# a negative value is a configuration error).
 spectrum_delay_ms = 100
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
@@ -947,6 +949,17 @@ hits `loop_threshold`, skips it to break short loops. A future `loop_count_mode 
 Analysis comes from Spotify's internal client endpoint first; if that has no data for a track,
 the configurable eternalbox instance is tried (it only serves songs it has already analyzed).
 Tracks without analysis, such as local files and podcasts, cannot be jukeboxed.
+
+### Experimental Settings
+Settings under `[experimental]` are for trying things out. They may change or go away in a
+later version without notice.
+
+```toml
+[experimental]
+# Milliseconds between two updates of the spectrum on the Pitch screen (16 to 100; out of
+# range values are clamped with a warning). Lower is smoother and costs more CPU.
+spectrum_tick_ms = 33
+```
 
 ## Authentication
 `ncspot` uses OAuth2 for authentication. When launched for the first time, a link will be generated
