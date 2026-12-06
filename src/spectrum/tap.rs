@@ -16,12 +16,12 @@ pub const TAP_CAPACITY: usize = 220_500;
 /// Interleaved samples played per second: stereo at 44100 Hz.
 const SAMPLES_PER_SEC: u64 = 88_200;
 /// How far a paced stamp may run ahead of its write time: above the 93 to 125 ms bursts
-/// in which ALSA and PipeWire take audio, so their pacing survives. It bounds how far the
-/// stamps run ahead of the write time, so drift cannot accumulate. With a backend buffer
-/// over 150 ms the bars lead the sound by about the buffer minus 150 ms, which
-/// `spectrum_delay_ms` compensates. Known limitation: a backend burst over about 300 ms
-/// (none is known in librespot db65eb1) would leave ticks with nothing due, so they feed
-/// zeros (AUDIO_GAP).
+/// in which ALSA and PipeWire take audio, so their pacing survives. Depending on clock
+/// drift the lead walks between 0 and 150 ms of offset, so drift is bounded at 150 ms and
+/// cannot accumulate. With a backend buffer over 150 ms the bars lead the sound by between
+/// the buffer and the buffer minus 150 ms, which `spectrum_delay_ms` compensates. Known
+/// limitation: a backend burst over about 300 ms (none is known in librespot db65eb1)
+/// would leave ticks with nothing due, so they feed zeros (AUDIO_GAP).
 const MAX_LEAD: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
@@ -325,7 +325,8 @@ mod tests {
         let t0 = Instant::now();
         tap.push(&vec![1.0; TAP_CAPACITY], t0);
         tap.push(&[2.0, 2.0], t0);
-        // The second chunk plays after the first, 2.5 s later.
+        // The second chunk is stamped after the first, but MAX_LEAD caps its lead at 150 ms
+        // past the write time; by 3 s both are due.
         let got = tap.take_due(t0 + Duration::from_secs(3));
         assert_eq!(got.len(), TAP_CAPACITY);
         assert_eq!(got[0], 1.0);
@@ -361,9 +362,10 @@ mod tests {
         // The push passes its active check, the tap goes off, then the push paces itself.
         tap.off_before_lock.store(true, Ordering::Relaxed);
         tap.push(&[1.0; 4410], t0);
-        // Calling set_active(true) again while on must not reset the pacing.
+        // Off to on: this reactivates the tap and resets the pacing.
         tap.set_active(true);
         tap.push(&[2.0; 4410], t0);
+        // Calling set_active(true) again while on must not reset the pacing.
         tap.set_active(true);
         tap.push(&[3.0; 4410], t0);
         assert_eq!(tap.take_due(t0), vec![2.0; 4410]);
