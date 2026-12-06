@@ -490,6 +490,64 @@ mod pitch_tests {
         assert_eq!(spectrum_bar_count(PitchBars::Gapped, 35), 12);
     }
 
+    /// A Pitch view in spectrum mode over a real spectrum feed, and the tap that feed drives.
+    fn spectrum_view() -> (PitchView, Arc<crate::spectrum::SpectrumTap>) {
+        use crate::events::EventManager;
+        use crate::jukebox::analysis::test_support::manager_over;
+        use crate::library::Library;
+        use crate::queue::Queue;
+        use crate::spotify::Spotify;
+
+        let cfg = Config::new_for_test();
+        let ev = EventManager::new_for_test();
+        let spotify = Spotify::new_for_test(cfg.clone(), ev.clone());
+        let library = Library::new_for_test(ev.clone(), spotify.clone(), cfg.clone());
+        let queue = Arc::new(Queue::new(spotify.clone(), cfg.clone(), library));
+        let analysis = Arc::new(manager_over("pitch-view-draw", Vec::new()));
+        let pitch = PitchFeed::new(analysis, queue, ev.clone(), cfg.clone());
+        let tap = crate::spectrum::SpectrumTap::new();
+        let delay = std::time::Duration::from_millis(100);
+        let tick = std::time::Duration::from_millis(33);
+        let spectrum = SpectrumFeed::new(tap.clone(), spotify, ev, delay, tick);
+        let mut view = PitchView::new(pitch, spectrum, &cfg);
+        assert!(matches!(
+            view.on_event(Event::Char('v')),
+            EventResult::Consumed(_)
+        ));
+        (view, tap)
+    }
+
+    fn draw_at(view: &PitchView, size: Vec2) {
+        use cursive::buffer::PrintBuffer;
+        let theme = crate::theme::load(&None);
+        let mut buffer = PrintBuffer::new();
+        buffer.resize(size);
+        let buffer = parking_lot::RwLock::new(buffer);
+        view.draw(&Printer::new(size, &theme, &buffer));
+    }
+
+    #[test]
+    fn drawing_a_too_small_spectrum_does_not_wake_the_feed() {
+        let (view, tap) = spectrum_view();
+        let wait = |limit_ms: u64, cond: &dyn Fn() -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(limit_ms);
+            while std::time::Instant::now() < end && !cond() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cond()
+        };
+        // Too small, in both directions: the feed must stay parked with the tap off.
+        for _ in 0..10 {
+            draw_at(&view, Vec2::new(34, 5));
+            draw_at(&view, Vec2::new(80, 2));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(!tap.is_active());
+        // A draw that fits wakes it: the check above is not just a slow feed.
+        draw_at(&view, Vec2::new(80, 5));
+        assert!(wait(3000, &|| tap.is_active()));
+    }
+
     #[test]
     fn a_too_small_spectrum_reports_no_draw() {
         assert_eq!(spectrum_drawn_bars(PitchBars::Gapped, 35, 3), Some(12));
