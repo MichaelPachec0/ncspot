@@ -497,8 +497,9 @@ mod tests {
     /// Pins the absolute input scale. cavacore expects 16-bit sample values, so a full-scale
     /// +-1.0 square must reach it as +-32768. Autosens and the output clamp hide a wrong
     /// scale from every relative test, so this records the raw (pre-clamp) loudest bar of
-    /// the first tick from a fresh analyzer. Wider or narrower input clamps (x2, x0.5) and
-    /// a different scale all change it.
+    /// the first tick from a fresh analyzer. A narrower input clamp (x0.5) or a different scale
+    /// changes the recorded value; a wider one (x2) leaves it unchanged and is caught only by
+    /// the 4x comparison.
     #[test]
     fn full_scale_square_has_the_recorded_first_tick_output() {
         let square: Vec<f64> = (0..1470)
@@ -1094,9 +1095,10 @@ mod tests {
         // A delay past PARK_AFTER keeps the pushed chunk buffered until the feed parks.
         let (feed, tap, _) = spawn_feed(ms(2000));
         // Wait until the feed has looked at its never-drawn state and parked, so the check
-        // below is about a feed that ran; on a starved machine this only times out and the
-        // check can then pass without proving much.
-        wait_for(ms(3000), || feed.idled() >= 1);
+        // below is about a feed that ran. The feed thread parks on its first pass, without
+        // any timer, so this only needs the thread to be scheduled once: a timeout means it
+        // did not run for 3 s, which is a real failure and not a slow machine.
+        assert!(wait_for(ms(3000), || feed.idled() >= 1));
         assert!(!tap.is_active());
         assert!(wait_for(ms(3000), || {
             feed.note_drawn(16);
@@ -1110,8 +1112,8 @@ mod tests {
             tap.buffered() > 0
         }));
         // No more draws: the feed parks and must drop what was buffered.
-        assert!(wait_for(ms(3000), || !tap.is_active()));
-        assert_eq!(tap.buffered(), 0);
+        // set_active(false) swaps the flag before it clears the buffer, so wait for both.
+        assert!(wait_for(ms(3000), || !tap.is_active() && tap.buffered() == 0));
         assert!(tap.take_due(Instant::now()).is_empty());
     }
 
@@ -1159,11 +1161,18 @@ mod tests {
             feed.note_drawn(16);
             tap.is_active()
         }));
-        tap.push(&tone(true, true, 4410), Instant::now());
         let start = Instant::now();
+        tap.push(&tone(true, true, 4410), start);
         while start.elapsed() < ms(200) {
             feed.note_drawn(16);
-            assert!(max(&feed.bars()) == 0.0, "{:?}", feed.bars());
+            let bars = feed.bars();
+            // Judge the bars only if the delay had still not passed after reading them: a
+            // stalled test thread can overshoot it, and then the feed may rightly have
+            // published.
+            if start.elapsed() >= ms(300) {
+                break;
+            }
+            assert!(max(&bars) == 0.0, "{bars:?}");
             std::thread::sleep(ms(30));
         }
     }
