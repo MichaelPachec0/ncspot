@@ -26,9 +26,11 @@ const PARK_AFTER: Duration = Duration::from_millis(500);
 /// A bar change larger than this asks for a redraw.
 const BAR_EPSILON: f32 = 1.0 / 1000.0;
 
-/// Silence fed in place of an empty input: one 33 ms tick of stereo zeros. cavacore treats
-/// an empty slice as a skipped frame and keeps analysing its old buffer.
+/// Silence fed in place of an empty input: 33 ms of stereo zeros. cavacore treats an empty
+/// slice as a skipped frame and keeps analysing its old buffer, so the bars would not fall.
 static SILENCE: [f64; 2 * 1455] = [0.0; 2 * 1455];
+/// While playing, ticks without audio for longer than this feed silence.
+const AUDIO_GAP: Duration = Duration::from_millis(150);
 /// librespot plays samples in -1..=1; cavacore expects the 16-bit range.
 const INPUT_SCALE: f64 = 32_768.0;
 
@@ -85,16 +87,29 @@ impl Analyzer {
     pub fn feed(&mut self, samples: &[f64]) -> Vec<f32> {
         // Whole frames only, so the channels stay in step inside cavacore.
         let usable = &samples[..samples.len() & !1];
-        let usable = if usable.is_empty() {
-            &SILENCE[..]
+        if usable.is_empty() {
+            self.analyse(&SILENCE)
         } else {
-            usable
-        };
+            self.analyse(usable)
+        }
+    }
+
+    /// Run a tick with no new audio: cavacore analyses its buffer again and the bars keep
+    /// their motion, as C cava does when a frame has no input.
+    pub fn hold(&mut self) -> Vec<f32> {
+        self.analyse(&[])
+    }
+
+    /// Feed `input` to cavacore, an empty slice as one call without new samples.
+    fn analyse(&mut self, input: &[f64]) -> Vec<f32> {
         let cava = &mut self.cava;
         let out = &mut self.out;
         let scaled = &mut self.scaled;
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            for piece in usable.chunks(MAX_CHUNK) {
+            if input.is_empty() {
+                cava.execute(&[], out);
+            }
+            for piece in input.chunks(MAX_CHUNK) {
                 scaled.clear();
                 scaled.extend(piece.iter().map(|v| v * INPUT_SCALE));
                 cava.execute(scaled, out);
@@ -129,6 +144,8 @@ pub(crate) struct SpectrumCore {
     /// The bars at the last trigger.
     triggered: Vec<f32>,
     playing: bool,
+    /// The last tick that brought samples.
+    last_audio: Option<Instant>,
     /// Set by a draw, taken by a trigger.
     drawn: bool,
     /// The last draw; `None` before the first, which counts as long ago.
@@ -147,6 +164,7 @@ impl SpectrumCore {
             bars: vec![0.0; 2 * wanted],
             triggered: Vec::new(),
             playing: false,
+            last_audio: None,
             drawn: false,
             last_drawn: None,
             last_trigger: None,
@@ -180,7 +198,20 @@ impl SpectrumCore {
             self.analyzer = Analyzer::new(self.wanted);
         }
         self.playing = playing;
-        self.bars = self.analyzer.feed(samples);
+        if !samples.is_empty() {
+            self.last_audio = Some(at);
+        }
+        // While playing, a tick with nothing due sits between two bursts of the audio
+        // backend: hold, so no silence is spliced into the music. Silence only while paused or
+        // once the audio stopped coming.
+        let flowing = self
+            .last_audio
+            .is_some_and(|last| at.saturating_duration_since(last) <= AUDIO_GAP);
+        self.bars = if samples.is_empty() && playing && flowing {
+            self.analyzer.hold()
+        } else {
+            self.analyzer.feed(samples)
+        };
 
         let moved = self.bars.len() != self.triggered.len()
             || self
@@ -561,6 +592,61 @@ mod tests {
         core.tick(true, &tone(true, true, 1470), at);
         let resumed = max(&core.bars());
         assert!(resumed <= before + 0.05, "{resumed} > {before} + 0.05");
+    }
+
+    /// The two halves of `bars`, each from the lows outwards.
+    fn halves(bars: &[f32]) -> [Vec<f32>; 2] {
+        let (l, r) = bars.split_at(bars.len() / 2);
+        [l.iter().rev().copied().collect(), r.to_vec()]
+    }
+
+    #[test]
+    fn a_tone_in_bursts_leaves_no_skirt_below_its_peak() {
+        let mut core = SpectrumCore::new();
+        let mut at = Instant::now();
+        core.drawn(32, at);
+        // 100 ms bursts of one continuous sine, each followed by two ticks with nothing due,
+        // as an audio backend that writes in bursts delivers them.
+        for burst in tone(true, true, 30 * 4410).chunks(2 * 4410) {
+            for samples in [burst, &[], &[]] {
+                core.tick(true, samples, at);
+                at += ms(33);
+            }
+        }
+        let bars = core.bars();
+        for (name, half) in ["left", "right"].into_iter().zip(halves(&bars)) {
+            let peak = half.iter().position(|b| *b == max(&half)).unwrap();
+            assert!(peak >= 2, "{name}: peak at {peak}: {bars:?}");
+            for (i, b) in half[..peak - 1].iter().enumerate() {
+                assert!(
+                    *b < 0.02,
+                    "{name}: band {i} at {b}, peak at {peak}: {bars:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bars_fall_when_paused_or_when_audio_stops_coming() {
+        for playing in [false, true] {
+            let mut core = SpectrumCore::new();
+            let mut at = Instant::now();
+            core.drawn(16, at);
+            for _ in 0..30 {
+                core.tick(true, &tone(true, true, 1470), at);
+                at += ms(33);
+            }
+            assert!(max(&core.bars()) > 0.1, "{:?}", core.bars());
+            for _ in 0..200 {
+                core.tick(playing, &[], at);
+                at += ms(33);
+            }
+            let bars = core.bars();
+            assert!(
+                bars.iter().all(|b| *b < 0.01),
+                "playing {playing}: {bars:?}"
+            );
+        }
     }
 
     #[test]

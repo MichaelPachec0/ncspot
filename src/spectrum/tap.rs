@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use librespot_playback::audio_backend::{Sink, SinkResult};
 use librespot_playback::convert::Converter;
@@ -13,18 +13,28 @@ use parking_lot::Mutex;
 
 /// Samples the tap holds: 2.5 s of interleaved stereo at 44100 Hz.
 pub const TAP_CAPACITY: usize = 220_500;
+/// Interleaved samples played per second: stereo at 44100 Hz.
+const SAMPLES_PER_SEC: u64 = 88_200;
 
 #[derive(Default)]
 struct Buffer {
     chunks: VecDeque<(Instant, Vec<f64>)>,
     samples: usize,
+    /// When the last chunk pushed ends at the playback rate.
+    played_until: Option<Instant>,
 }
 
 impl Buffer {
     fn clear(&mut self) {
         self.chunks.clear();
         self.samples = 0;
+        self.played_until = None;
     }
+}
+
+/// How long `samples` interleaved stereo samples play.
+fn play_time(samples: usize) -> Duration {
+    Duration::from_nanos(samples as u64 * 1_000_000_000 / SAMPLES_PER_SEC)
 }
 
 /// A bounded buffer of played samples, filled from the audio thread while active.
@@ -53,9 +63,10 @@ impl SpectrumTap {
         self.active.load(Ordering::Relaxed)
     }
 
-    /// Store `samples` as written at `at`. Does nothing unless active, and skips the chunk
-    /// when the buffer is busy: the audio thread never waits. The oldest samples go first
-    /// when the buffer is full.
+    /// Store `samples` as written at `at`. Audio backends write in bursts, so a chunk is
+    /// stamped no earlier than the end of the one before it, which releases the audio at the
+    /// rate it plays. Does nothing unless active, and skips the chunk when the buffer is busy:
+    /// the audio thread never waits. The oldest samples go first when the buffer is full.
     pub fn push(&self, samples: &[f64], at: Instant) {
         if !self.is_active() || samples.is_empty() {
             return;
@@ -67,6 +78,8 @@ impl SpectrumTap {
         if !self.is_active() {
             return;
         }
+        let at = buffer.played_until.map_or(at, |until| until.max(at));
+        buffer.played_until = Some(at + play_time(samples.len()));
         let kept = if samples.len() > TAP_CAPACITY {
             &samples[samples.len() - TAP_CAPACITY..]
         } else {
@@ -162,13 +175,49 @@ mod tests {
     }
 
     #[test]
+    fn chunks_written_together_are_released_at_the_playback_rate() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        // 4410 interleaved samples are 50 ms of stereo at 44100 Hz.
+        tap.push(&[1.0; 4410], t0);
+        tap.push(&[2.0; 4410], t0);
+        assert_eq!(tap.take_due(t0), vec![1.0; 4410]);
+        assert!(tap.take_due(t0 + Duration::from_millis(49)).is_empty());
+        assert_eq!(
+            tap.take_due(t0 + Duration::from_millis(50)),
+            vec![2.0; 4410]
+        );
+    }
+
+    #[test]
+    fn pacing_restarts_after_a_gap_or_a_clear() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        tap.push(&[1.0; 4410], t0);
+        // A chunk written after the previous one ran out keeps its own time.
+        let t1 = t0 + Duration::from_millis(80);
+        tap.push(&[2.0; 4410], t1);
+        assert_eq!(tap.take_due(t0), vec![1.0; 4410]);
+        assert_eq!(tap.take_due(t1), vec![2.0; 4410]);
+        // Switching the tap off forgets the pacing.
+        tap.push(&[3.0; 4410], t1);
+        tap.set_active(false);
+        tap.set_active(true);
+        tap.push(&[4.0; 2], t1);
+        assert_eq!(tap.take_due(t1), vec![4.0; 2]);
+    }
+
+    #[test]
     fn full_tap_drops_the_oldest() {
         let tap = SpectrumTap::new();
         tap.set_active(true);
         let t0 = Instant::now();
         tap.push(&vec![1.0; TAP_CAPACITY], t0);
         tap.push(&[2.0, 2.0], t0);
-        let got = tap.take_due(t0);
+        // The second chunk plays after the first, 2.5 s later.
+        let got = tap.take_due(t0 + Duration::from_secs(3));
         assert!(got.len() <= TAP_CAPACITY);
         assert_eq!(&got[got.len() - 2..], &[2.0, 2.0]);
     }
