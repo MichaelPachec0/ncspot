@@ -542,13 +542,18 @@ mod pitch_tests {
             draw_at(&view, Vec2::new(80, 2));
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
+        // The feed wakes only through note_drawn, so no report of a draw means it cannot have
+        // been woken, however late its thread runs: this holds on any machine load. The
+        // tap check is the end effect and is weaker on its own (a slow feed would pass it).
+        assert_eq!(view.spectrum.draws_noted(), 0);
         assert!(!tap.is_active());
-        // A draw that fits wakes it: the check above is not just a slow feed.
-        // Redraw while waiting: a single draw can go stale if the feed thread is late.
+        // A draw that fits does report, and wakes the feed. Redraw while waiting: a single
+        // draw can go stale if the feed thread is late.
         assert!(wait(3000, &|| {
             draw_at(&view, Vec2::new(80, 5));
             tap.is_active()
         }));
+        assert!(view.spectrum.draws_noted() > 0);
     }
 
     #[test]

@@ -143,6 +143,12 @@ impl SpectrumTap {
         }
     }
 
+    /// The interleaved samples held right now, for tests.
+    #[cfg(test)]
+    pub(crate) fn buffered(&self) -> usize {
+        self.buffer.lock().samples
+    }
+
     /// Remove and return, in order, every chunk written at or before `due`.
     pub fn take_due(&self, due: Instant) -> Vec<f64> {
         let mut buffer = self.buffer.lock();

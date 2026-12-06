@@ -312,6 +312,12 @@ struct Inner {
     shared: Mutex<Shared>,
     wake: Condvar,
     published: RwLock<Vec<f32>>,
+    /// Calls of [SpectrumFeed::note_drawn], for tests.
+    #[cfg(test)]
+    draws_noted: std::sync::atomic::AtomicUsize,
+    /// Times the feed thread parked and went to wait for a draw, for tests.
+    #[cfg(test)]
+    idled: std::sync::atomic::AtomicUsize,
 }
 
 /// The spectrum feed: a thread that takes the tapped audio once it is `delay` old, turns it
@@ -361,6 +367,10 @@ impl SpectrumFeed {
             wake: Condvar::new(),
             // Flat bars for the one bar per channel a new core starts with.
             published: RwLock::new(vec![0.0; 2]),
+            #[cfg(test)]
+            draws_noted: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            idled: std::sync::atomic::AtomicUsize::new(0),
         });
         let feed = Arc::new(Self {
             inner: inner.clone(),
@@ -376,12 +386,30 @@ impl SpectrumFeed {
 
     /// The view drew `display_bars` columns of bars.
     pub fn note_drawn(&self, display_bars: usize) {
+        #[cfg(test)]
+        self.inner
+            .draws_noted
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner
             .shared
             .lock()
             .draws
             .drawn(display_bars, Instant::now());
         self.inner.wake.notify_all();
+    }
+
+    /// How many draws the view has reported so far.
+    #[cfg(test)]
+    pub(crate) fn draws_noted(&self) -> usize {
+        self.inner
+            .draws_noted
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many times the feed thread has parked to wait for a draw.
+    #[cfg(test)]
+    pub(crate) fn idled(&self) -> usize {
+        self.inner.idled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The latest bars, left half then right half, each 0..=1.
@@ -418,6 +446,10 @@ fn run(
                     *inner.published.write() = core.bars();
                     parked = true;
                 }
+                #[cfg(test)]
+                inner
+                    .idled
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 inner.wake.wait(&mut shared);
             }
             shared.draws.wanted()
@@ -1061,14 +1093,25 @@ mod tests {
     fn feed_activates_the_tap_only_while_drawn() {
         // A delay past PARK_AFTER keeps the pushed chunk buffered until the feed parks.
         let (feed, tap, _) = spawn_feed(ms(2000));
-        std::thread::sleep(ms(100));
+        // Wait until the feed has looked at its never-drawn state and parked, so the check
+        // below is about a feed that ran; on a starved machine this only times out and the
+        // check can then pass without proving much.
+        wait_for(ms(3000), || feed.idled() >= 1);
         assert!(!tap.is_active());
         assert!(wait_for(ms(3000), || {
             feed.note_drawn(16);
             tap.is_active()
         }));
-        tap.push(&tone(true, true, 1470), Instant::now());
-        assert!(wait_for(ms(2000), || !tap.is_active()));
+        // Push while the feed is drawn and so holds the tap on, until a chunk is really
+        // buffered: a push that lost the buffer to the feed thread keeps nothing.
+        assert!(wait_for(ms(3000), || {
+            feed.note_drawn(16);
+            tap.push(&tone(true, true, 1470), Instant::now());
+            tap.buffered() > 0
+        }));
+        // No more draws: the feed parks and must drop what was buffered.
+        assert!(wait_for(ms(3000), || !tap.is_active()));
+        assert_eq!(tap.buffered(), 0);
         assert!(tap.take_due(Instant::now()).is_empty());
     }
 
@@ -1110,8 +1153,12 @@ mod tests {
     #[test]
     fn feed_holds_samples_until_the_delay() {
         let (feed, tap, _) = spawn_feed(ms(300));
-        feed.note_drawn(16);
-        assert!(wait_for(ms(1000), || tap.is_active()));
+        // Redraw while waiting: a single draw goes stale after PARK_AFTER if the feed
+        // thread is scheduled late.
+        assert!(wait_for(ms(3000), || {
+            feed.note_drawn(16);
+            tap.is_active()
+        }));
         tap.push(&tone(true, true, 4410), Instant::now());
         let start = Instant::now();
         while start.elapsed() < ms(200) {
