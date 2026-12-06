@@ -126,7 +126,9 @@ impl Sink for TapSink {
     }
 
     fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
-        if let AudioPacket::Samples(samples) = &packet {
+        if let AudioPacket::Samples(samples) = &packet
+            && self.tap.is_active()
+        {
             self.tap.push(samples, Instant::now());
         }
         self.inner.write(packet, converter)
