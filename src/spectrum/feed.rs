@@ -145,12 +145,15 @@ impl Analyzer {
             }
             for piece in input.chunks(MAX_CHUNK) {
                 scaled.clear();
-                // A non-finite sample would stick in cavacore's memory for good.
-                scaled.extend(
-                    piece
-                        .iter()
-                        .map(|v| if v.is_finite() { v * INPUT_SCALE } else { 0.0 }),
-                );
+                // A non-finite sample would stick in cavacore's memory for good, and a huge
+                // one would crush its sensitivity for minutes: keep to the 16-bit range.
+                scaled.extend(piece.iter().map(|v| {
+                    if v.is_finite() {
+                        (v * INPUT_SCALE).clamp(-INPUT_SCALE, INPUT_SCALE)
+                    } else {
+                        0.0
+                    }
+                }));
                 cava.execute(scaled, out);
             }
         }));
@@ -619,6 +622,31 @@ mod tests {
         }
         assert!(bars.iter().all(|b| b.is_finite()), "{bars:?}");
         assert!(max(&bars) > 0.1, "{bars:?}");
+    }
+
+    #[test]
+    fn a_huge_sample_does_not_flatten_the_bars_for_long() {
+        // Raw bars, before the clamp to 1, so a dropped sensitivity shows.
+        let mut a = analyzer(8);
+        let mut baseline = 0.0f64;
+        for _ in 0..60 {
+            a.feed(&tone(true, true, 1470));
+            baseline = a.raw_max();
+        }
+        let mut bad = tone(true, true, 1470);
+        bad[100] = f64::from(f32::MAX);
+        a.feed(&bad);
+        // Within 30 ticks the bars are back near their old height and stay there.
+        for i in 0..300 {
+            a.feed(&tone(true, true, 1470));
+            let raw = a.raw_max();
+            if i >= 30 {
+                assert!(
+                    raw > baseline / 2.0 && raw < baseline * 2.0,
+                    "tick {i}: {raw}, baseline {baseline}"
+                );
+            }
+        }
     }
 
     #[test]
