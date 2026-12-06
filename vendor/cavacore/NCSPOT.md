@@ -29,8 +29,12 @@ it. A top-level `cargo fmt` still formats it, as it follows path dependencies.
   memory. As in C cavacore 0.9.1, with autosens on each bar's memory is now
   `out * (1 - div / 20)` with `div = 1 / (max(1 - out, 0) + 1)`, so it decays faster the
   nearer the bar is to the top; the output itself is left undamped.
-- src/lib.rs, tests: `tests::damping` checks the memory against that formula with autosens
-  on, and that it equals the output with autosens off.
+- src/lib.rs, tests: four tests cover the damping. `autosens_damps_the_memory_like_c`
+  checks the memory against that formula with autosens on;
+  `damping_above_the_top_counts_the_distance_as_zero` checks a bar above the top;
+  `overshoot_is_decided_on_the_undamped_output` checks the overshoot test uses the output
+  before damping; `without_autosens_the_memory_is_the_output` checks that the memory equals
+  the output with autosens off.
 
 ## Running the vendored tests
 
