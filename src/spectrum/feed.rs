@@ -58,6 +58,9 @@ pub struct Analyzer {
     /// Scaled copy of the current input piece.
     scaled: Vec<f64>,
     warned: bool,
+    /// Tests set this to make the next analysis panic.
+    #[cfg(test)]
+    fail_next: bool,
 }
 
 impl Analyzer {
@@ -72,6 +75,8 @@ impl Analyzer {
             out,
             scaled: Vec::new(),
             warned: false,
+            #[cfg(test)]
+            fail_next: false,
         }
     }
 
@@ -108,7 +113,13 @@ impl Analyzer {
         let cava = &mut self.cava;
         let out = &mut self.out;
         let scaled = &mut self.scaled;
+        #[cfg(test)]
+        let fail = std::mem::take(&mut self.fail_next);
         let ran = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if fail {
+                panic!("a panic forced by a test");
+            }
             if input.is_empty() {
                 cava.execute(&[], out);
             }
@@ -482,6 +493,22 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_shows_flat_bars_then_recovers() {
+        let mut a = Analyzer::new(8);
+        for _ in 0..30 {
+            a.feed(&tone(true, true, 1470));
+        }
+        a.fail_next = true;
+        assert_eq!(a.feed(&tone(true, true, 1470)), vec![0.0; 16]);
+        let mut bars = Vec::new();
+        for _ in 0..30 {
+            bars = a.feed(&tone(true, true, 1470));
+        }
+        assert_eq!(bars.len(), 16);
+        assert!(max(&bars) > 0.1, "{bars:?}");
+    }
+
+    #[test]
     fn feeds_oversized_input_in_chunks() {
         let mut a = Analyzer::new(8);
         let bars = a.feed(&tone(true, true, 40_000));
@@ -503,23 +530,25 @@ mod tests {
 
     #[test]
     fn silence_does_not_raise_the_sensitivity() {
+        // Raw bars, before the clamp to 1, so a raised sensitivity shows.
         let mut a = Analyzer::new(8);
-        let mut before = 0.0f32;
+        let mut before = 0.0f64;
         for i in 0..90 {
-            let bars = a.feed(&tone(true, true, 1470));
+            a.feed(&tone(true, true, 1470));
             if i >= 60 {
-                before = before.max(max(&bars));
+                before = before.max(a.raw_max());
             }
         }
         // About 5 s of silence fed as empty ticks, no rebuild.
         for _ in 0..150 {
             a.feed(&[]);
         }
-        let mut after = 0.0f32;
+        let mut after = 0.0f64;
         for _ in 0..30 {
-            after = after.max(max(&a.feed(&tone(true, true, 1470))));
+            a.feed(&tone(true, true, 1470));
+            after = after.max(a.raw_max());
         }
-        assert!(after <= before + 0.05, "{after} > {before} + 0.05");
+        assert!(after <= before * 1.1, "{after} > {before} * 1.1");
     }
 
     #[test]

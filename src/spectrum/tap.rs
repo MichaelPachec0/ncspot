@@ -218,8 +218,19 @@ mod tests {
         tap.push(&[2.0, 2.0], t0);
         // The second chunk plays after the first, 2.5 s later.
         let got = tap.take_due(t0 + Duration::from_secs(3));
-        assert!(got.len() <= TAP_CAPACITY);
+        assert_eq!(got.len(), TAP_CAPACITY);
+        assert_eq!(got[0], 1.0);
         assert_eq!(&got[got.len() - 2..], &[2.0, 2.0]);
+    }
+
+    #[test]
+    fn a_chunk_larger_than_the_tap_keeps_its_newest_samples() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        let chunk: Vec<f64> = (0..TAP_CAPACITY + 10).map(|i| i as f64).collect();
+        tap.push(&chunk, t0);
+        assert_eq!(tap.take_due(t0), chunk[10..]);
     }
 
     #[test]
