@@ -16,6 +16,10 @@ leave it alone.
   by the half buffer size, which made it 0. Every bar then covered about one FFT bin from
   the bottom of its band. They now multiply in f64 and cast after, as cava's C
   cavacore does.
+- src/lib.rs, `Cava::execute`, automatic sensitivity: the crate raised `sens` (by 1.002,
+  and by 1.1 more while still calibrating) only when the input was all zeros. The C
+  cavacore 0.9.1 raises it only when the input is not silent, so quiet input fills the
+  height and silence leaves the sensitivity alone. The test is now `!is_silent`.
 
 ## Known differences from the C cavacore, not changed
 

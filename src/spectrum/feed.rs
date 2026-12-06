@@ -445,6 +445,37 @@ mod tests {
     }
 
     #[test]
+    fn silence_does_not_raise_the_sensitivity() {
+        let mut a = Analyzer::new(8);
+        let mut before = 0.0f32;
+        for i in 0..90 {
+            let bars = a.feed(&tone(true, true, 1470));
+            if i >= 60 {
+                before = before.max(max(&bars));
+            }
+        }
+        // About 5 s of silence fed as empty ticks, no rebuild.
+        for _ in 0..150 {
+            a.feed(&[]);
+        }
+        let mut after = 0.0f32;
+        for _ in 0..30 {
+            after = after.max(max(&a.feed(&tone(true, true, 1470))));
+        }
+        assert!(after <= before + 0.05, "{after} > {before} + 0.05");
+    }
+
+    #[test]
+    fn quiet_input_fills_the_height() {
+        let mut a = Analyzer::new(8);
+        let mut peak = 0.0f32;
+        for _ in 0..300 {
+            peak = peak.max(max(&a.feed(&sine(1000.0, 0.005, true, true, 1470))));
+        }
+        assert!(peak > 0.5, "{peak}");
+    }
+
+    #[test]
     fn bar_count_follows_the_draw() {
         let mut core = SpectrumCore::new();
         let t0 = Instant::now();

@@ -238,7 +238,7 @@ impl Cava {
                 self.init_sens = false;
             } else {
                 let is_silent = input.iter().all(|&v| v == 0.);
-                if is_silent {
+                if !is_silent {
                     self.sens *= 1.002;
                     if self.init_sens {
                         self.sens *= 1.1;
