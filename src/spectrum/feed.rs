@@ -359,7 +359,8 @@ impl SpectrumFeed {
                 closed: false,
             }),
             wake: Condvar::new(),
-            published: RwLock::new(SpectrumCore::new(tick).bars()),
+            // Flat bars for the one bar per channel a new core starts with.
+            published: RwLock::new(vec![0.0; 2]),
         });
         let feed = Arc::new(Self {
             inner: inner.clone(),
@@ -941,6 +942,12 @@ mod tests {
             Box::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst)),
         );
         (feed, tap, triggered)
+    }
+
+    #[test]
+    fn a_new_feed_publishes_the_bars_of_a_new_core() {
+        let (feed, _, _) = spawn_feed(ms(100));
+        assert_eq!(feed.bars(), SpectrumCore::new(ms(33)).bars());
     }
 
     #[test]
