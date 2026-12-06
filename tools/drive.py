@@ -1322,10 +1322,29 @@ def sc_pitch(inst, args):
     inst.send("stop")
 
 
+def sc_spectrum(inst, args):
+    """The Pitch screen in Spectrum mode shows moving bars once audio plays: the state
+    is spectrum_live when any bar is above zero, spectrum_silent otherwise."""
+    sc_play_start(inst, args)
+    inst.send("focus pitch")
+    inst.send("pitchview spectrum")
+    deadline = time.monotonic() + 15
+    view = state = None
+    while True:
+        d = inst.dump()
+        view, state = d.get("view"), d.get("state")
+        if view == "pitch" and state == "spectrum_live":
+            break
+        if time.monotonic() > deadline:
+            raise Fail(f"the spectrum never moved: view {view}, state {state}")
+        time.sleep(0.5)
+    inst.send("stop")
+
+
 # Scenarios that run only when named: each launches one login that asks Spotify for radio,
 # Browse, related artists or the pitch analysis, so a bare run (with or without --play)
 # leaves them out.
-EXPLICIT_ONLY = {"radio", "radio_area_off", "browse", "browse_area_off", "related", "pitch"}
+EXPLICIT_ONLY = {"radio", "radio_area_off", "browse", "browse_area_off", "related", "pitch", "spectrum"}
 
 
 def default_names(play):
@@ -1369,6 +1388,7 @@ SCENARIOS = {
     "browse_area_off": ({"internal_api_areas": {"browse": False}}, sc_browse_area_off, False),
     "related": ({}, sc_related, False),
     "pitch": ({}, sc_pitch, True),
+    "spectrum": ({}, sc_spectrum, True),
 }
 
 

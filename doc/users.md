@@ -247,11 +247,21 @@ The Pitch screen shows the twelve pitch classes of the current track as bars, wi
 key and time signature of the current section. Open it with <kbd>F8</kbd> or `:focus pitch`.
 It is text only and works with the jukebox on or off.
 
+The screen has two modes. Pitch shows Spotify's analysis of the track. Spectrum shows a live,
+cava-style spectrum of the audio ncspot plays, mirrored so the lows meet in the centre; it
+works for any track, including local files and episodes, and follows the volume setting. The
+screen starts in Pitch and keeps the mode you pick for the rest of the session.
+
 | Key          | Command                                  |
 |--------------|------------------------------------------|
+| <kbd>v</kbd> | Switch between Pitch and Spectrum.       |
 | <kbd>w</kbd> | Switch between gapped and dense bars.    |
 
-The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. See
+`pitchview` does the same as <kbd>v</kbd>; `pitchview pitch|spectrum` switches to one mode. Both
+commands can be bound to any key via `[keybindings]`. <kbd>w</kbd> applies to both modes.
+
+The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. The
+`[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear. See
 [Jukebox settings](#jukebox-settings).
 
 ### Vim-Like Commands
@@ -919,6 +929,10 @@ graphics = true
 # "dense" (one bar per column across the full width). Unknown values mean "gapped".
 # Switch live with `w` in the Pitch view.
 pitch_bars = "gapped"
+
+# Spectrum mode of the Pitch view: hold the bars back by this many milliseconds so they
+# match what you hear (0 to 2000; out of range values are clamped with a warning).
+spectrum_delay_ms = 100
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
 # differ from global settings (false). Toggled in the per-song settings menu.
