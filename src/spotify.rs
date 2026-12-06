@@ -32,6 +32,7 @@ use crate::model::playable::Playable;
 #[cfg(feature = "mpris")]
 use crate::mpris::{MprisCommand, MprisManager};
 use crate::session_slot::SessionSlot;
+use crate::spectrum::{SpectrumTap, TapSink};
 use crate::spotify_api::WebApi;
 use crate::spotify_worker::{Worker, WorkerCommand, WorkerEnd};
 use crate::traits::ListItem;
@@ -206,6 +207,8 @@ pub struct Spotify {
     slot: SessionSlot<Session>,
     /// Caps how often a failing worker is restarted.
     budget: Arc<parking_lot::Mutex<RestartBudget>>,
+    /// Copies of the played samples for the spectrum view; kept across worker restarts.
+    spectrum_tap: Arc<SpectrumTap>,
 }
 
 /// The credentials a worker restart uses. A browser login's access token expires after about
@@ -259,6 +262,7 @@ impl Spotify {
             slot: SessionSlot::new(session.clone()),
             session,
             budget: Default::default(),
+            spectrum_tap: SpectrumTap::new(),
         };
         spotify.api.set_session(spotify.session.clone());
         let persist_cfg = cfg.clone();
@@ -318,6 +322,7 @@ impl Spotify {
             slot: SessionSlot::new(session.clone()),
             session,
             budget: Default::default(),
+            spectrum_tap: SpectrumTap::new(),
         }
     }
 
@@ -354,8 +359,14 @@ impl Spotify {
             slot,
             own,
             self.budget.clone(),
+            self.spectrum_tap.clone(),
         ));
         Ok(())
+    }
+
+    /// The tap that collects the played samples for the spectrum view.
+    pub fn spectrum_tap(&self) -> Arc<SpectrumTap> {
+        self.spectrum_tap.clone()
     }
 
     /// Generate the librespot [SessionConfig] used when creating a [Session].
@@ -477,6 +488,7 @@ impl Spotify {
         slot: SessionSlot<Session>,
         own: mpsc::WeakUnboundedSender<WorkerCommand>,
         budget: Arc<parking_lot::Mutex<RestartBudget>>,
+        spectrum_tap: Arc<SpectrumTap>,
     ) {
         let body = async {
             // One guard, dropped before the config is built: a second read of the same lock
@@ -555,7 +567,11 @@ impl Spotify {
                 player_config,
                 session.clone(),
                 mixer.get_soft_volume(),
-                move || (backend)(backend_cfg.values().backend_device.clone(), audio_format),
+                move || {
+                    let inner =
+                        (backend)(backend_cfg.values().backend_device.clone(), audio_format);
+                    Box::new(TapSink::new(inner, spectrum_tap.clone()))
+                },
             );
             let player_events = player.get_player_event_channel();
 
