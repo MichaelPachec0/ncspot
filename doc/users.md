@@ -262,7 +262,9 @@ screen starts in Pitch and keeps the mode you pick for the rest of the session.
 commands can be bound to any key via `[keybindings]`. <kbd>w</kbd> applies to both modes.
 
 The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. The
-`[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear. See
+`[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear; unset,
+its default depends on the audio backend (500 ms for `alsa`, 575 ms for `rodio`, 25 ms for
+`pulseaudio`, 100 ms otherwise; measured on PipeWire, so tune it on other setups). See
 [Jukebox settings](#jukebox-settings).
 
 ### Vim-Like Commands
@@ -935,9 +937,11 @@ pitch_bars = "gapped"
 # Spectrum mode of the Pitch view: hold the bars back by this many milliseconds so they
 # match what you hear (0 to 2000; values over 2000 are clamped to 2000 with a warning, and
 # a negative value is a configuration error). Without a delay the bars lead the sound by
-# roughly the size of the audio backend's buffer; this delay makes up for it. Read at
-# startup: restart ncspot to apply a change.
-spectrum_delay_ms = 100
+# roughly the size of the audio backend's buffer; this delay makes up for it. When unset,
+# the default depends on the audio backend ncspot uses: 500 for "alsa", 575 for "rodio",
+# 25 for "pulseaudio" and 100 for any other backend. Those values were measured on PipeWire
+# 1.6.11; on other setups tune this by ear. Read at startup: restart ncspot to apply a change.
+# spectrum_delay_ms = 500
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
 # differ from global settings (false). Toggled in the per-song settings menu.
