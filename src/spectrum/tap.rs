@@ -65,12 +65,16 @@ impl SpectrumTap {
         })
     }
 
-    /// Turn the capture on or off. Off also clears the buffer.
+    /// Turn the capture on or off. Off also clears the buffer. Going on after being off
+    /// forgets the pacing, which a push that raced the deactivation may have set after the
+    /// reset; calling it while already on changes nothing.
     pub fn set_active(&self, on: bool) {
-        self.active.store(on, Ordering::Relaxed);
+        let was_on = self.active.swap(on, Ordering::Relaxed);
         if !on {
             let mut buffer = self.buffer.lock();
             buffer.clear();
+            self.played_until.store(0, Ordering::Relaxed);
+        } else if !was_on {
             self.played_until.store(0, Ordering::Relaxed);
         }
     }
@@ -312,6 +316,27 @@ mod tests {
         tap.push(&[1.0, 1.0], Instant::now());
         assert!(!tap.is_active());
         assert!(tap.take_due(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn reactivating_after_a_racing_push_stamps_at_the_write_time() {
+        let tap = SpectrumTap::new();
+        tap.set_active(true);
+        let t0 = Instant::now();
+        // The push passes its active check, the tap goes off, then the push paces itself.
+        tap.off_before_lock.store(true, Ordering::Relaxed);
+        tap.push(&[1.0; 4410], t0);
+        // Calling set_active(true) again while on must not reset the pacing.
+        tap.set_active(true);
+        tap.push(&[2.0; 4410], t0);
+        tap.set_active(true);
+        tap.push(&[3.0; 4410], t0);
+        assert_eq!(tap.take_due(t0), vec![2.0; 4410]);
+        assert!(tap.take_due(t0 + Duration::from_millis(49)).is_empty());
+        assert_eq!(
+            tap.take_due(t0 + Duration::from_millis(50)),
+            vec![3.0; 4410]
+        );
     }
 
     #[test]
