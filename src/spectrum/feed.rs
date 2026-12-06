@@ -462,6 +462,31 @@ mod tests {
         }
     }
 
+    /// Pins the absolute input scale. cavacore expects 16-bit sample values, so a full-scale
+    /// +-1.0 square must reach it as +-32768. Autosens and the output clamp hide a wrong
+    /// scale from every relative test, so this records the raw (pre-clamp) loudest bar of
+    /// the first tick from a fresh analyzer. Wider or narrower input clamps (x2, x0.5) and
+    /// a different scale all change it.
+    #[test]
+    fn full_scale_square_has_the_recorded_first_tick_output() {
+        let square: Vec<f64> = (0..1470)
+            .flat_map(|frame| {
+                let v = if (frame / 50) % 2 == 0 { 1.0 } else { -1.0 };
+                [v, v]
+            })
+            .collect();
+        let mut a = Analyzer::new(8, ms(33));
+        a.feed(&square);
+        let raw = a.raw_max();
+        assert!((raw - 0.122_600_551_762_352_23).abs() < 1e-9, "{raw:?}");
+        // Four times full scale must be cut back to full scale, not passed on at 4x.
+        let loud: Vec<f64> = square.iter().map(|v| v * 4.0).collect();
+        let mut b = Analyzer::new(8, ms(33));
+        b.feed(&loud);
+        let loud_raw = b.raw_max();
+        assert!((loud_raw - raw).abs() < 1e-9, "{loud_raw:?} {raw:?}");
+    }
+
     /// The core and the draw state, ticked as the feed thread ticks them.
     struct Ticker {
         core: SpectrumCore,
