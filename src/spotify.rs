@@ -1158,6 +1158,9 @@ mod tests {
         // Names match whole and case-sensitively, as librespot's own lookup does.
         assert_eq!(with(Some("pipewire")).backend_name(), "");
         assert_eq!(with(Some("PIPE")).backend_name(), "");
+        // A strict prefix of a backend name, and the empty name, match nothing either.
+        assert_eq!(with(Some("pip")).backend_name(), "");
+        assert_eq!(with(Some("")).backend_name(), "");
     }
 
     #[test]
