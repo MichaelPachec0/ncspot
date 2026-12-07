@@ -452,9 +452,9 @@ impl Spotify {
         }
     }
 
-    /// The name of the audio backend the configuration selects at the time of the call (the
-    /// one chosen at startup, not necessarily the one a restarted worker opens after a
-    /// `:reload` of `backend`), chosen the same way as `init_backend`; empty if there is none.
+    /// The audio backend the configuration selects now, chosen the same way as `init_backend`;
+    /// after a `:reload` of `backend` it can differ from the running worker's. Empty if the
+    /// configured name is unknown.
     pub fn backend_name(&self) -> &'static str {
         Self::select_backend(self.cfg.values().backend.as_deref())
             .map(|b| b.0)
@@ -1151,6 +1151,9 @@ mod tests {
             with(None).backend_name(),
             librespot_playback::audio_backend::BACKENDS[0].0
         );
+        // "subprocess" is always compiled in too, so this fails an "always pipe" mutant even
+        // when no audio feature is built (where BACKENDS[0] is "pipe").
+        assert_eq!(with(Some("subprocess")).backend_name(), "subprocess");
         assert_eq!(with(Some("no-such-backend")).backend_name(), "");
     }
 

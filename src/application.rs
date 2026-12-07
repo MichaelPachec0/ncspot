@@ -250,6 +250,7 @@ impl Application {
             spotify.spectrum_tap(),
             spotify.clone(),
             event_manager.clone(),
+            // Read once at startup: a `:reload` of `backend` does not change this delay.
             crate::spectrum::spectrum_delay(
                 &configuration.values().jukebox.clone().unwrap_or_default(),
                 spotify.backend_name(),
