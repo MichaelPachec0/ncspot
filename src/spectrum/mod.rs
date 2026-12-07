@@ -21,8 +21,12 @@ const DEFAULT_TICK_MS: u64 = 33;
 
 /// Default delay between the audio entering the tap and the bars that show it, by the audio
 /// backend in use. Measured on PipeWire 1.6.11 as the time from the tap's paced stamp until
-/// the audio leaves the graph (alsa 477 ms, rodio 555 ms, pulseaudio 2 ms) plus about 21 ms
-/// of speaker buffer. Other setups differ; users tune `spectrum_delay_ms`.
+/// the audio leaves the graph: alsa 507-515 ms, rodio 567-576 ms, pulseaudio 38 ms. A
+/// low-latency client playing at the same time makes alsa and pulseaudio about 35 ms shorter.
+/// With about 21 ms of speaker buffer on top (inferred, not measured), these defaults show the
+/// bars up to about 35 ms early, or up to about 10 ms late on alsa beside such a client; early
+/// was preferred over late. The fallback for other backends was not measured. Other setups
+/// differ; users tune `spectrum_delay_ms`.
 fn default_delay_ms(backend: &str) -> u64 {
     match backend {
         "alsa" => 500,

@@ -265,8 +265,9 @@ The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"den
 `[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear; unset,
 its default depends on the audio backend (500 ms for `alsa`, 575 ms for `rodio`, 25 ms for
 `pulseaudio`, 100 ms otherwise; measured on PipeWire, so tune it on other setups). The default
-follows the backend ncspot started with: restart ncspot after changing `backend`. The defaults
-keep the bars within about 35 ms of the sound, mostly a little early. A low-latency app (a call,
+follows the backend ncspot started with: restart ncspot after changing `backend`. On PipeWire,
+the `alsa`, `pulseaudio` and `rodio` defaults keep the bars within about 35 ms of the sound,
+mostly a little early; the 100 ms default was not measured. A low-latency app (a call,
 a game) running at the same time makes `alsa` and `pulseaudio` play about 35 ms sooner, so the
 bars can then trail by up to about 10 ms on `alsa`; `rodio` does not shift. Seeing the picture
 slightly early is easier to accept than late, so tune by ear. See
@@ -944,8 +945,9 @@ pitch_bars = "gapped"
 # a negative value is a configuration error). Without a delay the bars lead the sound by
 # roughly the size of the audio backend's buffer; this delay makes up for it. When unset,
 # the default depends on the audio backend ncspot uses: 500 for "alsa", 575 for "rodio",
-# 25 for "pulseaudio" and 100 for any other backend. Those values were measured on PipeWire
-# 1.6.11; on other setups tune this by ear. Read at startup: restart ncspot to apply a change.
+# 25 for "pulseaudio" and 100 for any other backend. The "alsa", "rodio" and "pulseaudio"
+# values were measured on PipeWire 1.6.11 and the 100 was not measured; on other setups tune
+# this by ear. Read at startup: restart ncspot to apply a change.
 # spectrum_delay_ms = 500
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
