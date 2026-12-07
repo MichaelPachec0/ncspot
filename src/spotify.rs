@@ -1155,6 +1155,9 @@ mod tests {
         // when no audio feature is built (where BACKENDS[0] is "pipe").
         assert_eq!(with(Some("subprocess")).backend_name(), "subprocess");
         assert_eq!(with(Some("no-such-backend")).backend_name(), "");
+        // Names match whole and case-sensitively, as librespot's own lookup does.
+        assert_eq!(with(Some("pipewire")).backend_name(), "");
+        assert_eq!(with(Some("PIPE")).backend_name(), "");
     }
 
     #[test]
