@@ -263,11 +263,11 @@ commands can be bound to any key via `[keybindings]`. <kbd>w</kbd> applies to bo
 
 The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. The
 `[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear; unset,
-its default depends on the audio backend (500 ms for `alsa`, 575 ms for `rodio`, 25 ms for
-`pulseaudio`, 100 ms otherwise; measured on PipeWire, so tune it on other setups). The default
-follows the backend ncspot started with: restart ncspot after changing `backend`. On PipeWire,
-the `alsa`, `pulseaudio` and `rodio` defaults keep the bars within about 35 ms of the sound,
-mostly a little early; the 100 ms default was not measured. A low-latency app (a call,
+its default depends on the audio backend (500 ms for `alsa`, 575 ms for `rodio` and 25 ms for
+`pulseaudio`, all three measured on PipeWire; 100 ms otherwise; tune it on other setups). The
+default follows the backend ncspot started with: restart ncspot after changing `backend`. On
+PipeWire, the `alsa`, `pulseaudio` and `rodio` defaults keep the bars within about 35 ms of the
+sound, mostly a little early; the 100 ms default was not measured. A low-latency app (a call,
 a game) running at the same time makes `alsa` and `pulseaudio` play about 35 ms sooner, so the
 bars can then trail by up to about 10 ms on `alsa`; `rodio` does not shift. Seeing the picture
 slightly early is easier to accept than late, so tune by ear. See
