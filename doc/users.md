@@ -247,11 +247,30 @@ The Pitch screen shows the twelve pitch classes of the current track as bars, wi
 key and time signature of the current section. Open it with <kbd>F8</kbd> or `:focus pitch`.
 It is text only and works with the jukebox on or off.
 
+The screen has two modes. Pitch shows Spotify's analysis of the track. Spectrum shows a live,
+cava-style spectrum of the audio ncspot plays, mirrored so the lows meet in the centre; it
+works for every track and episode, with or without an analysis. The bars adjust their own
+sensitivity, so quiet tracks and a low volume still fill the height after a moment. The
+screen starts in Pitch and keeps the mode you pick for the rest of the session.
+
 | Key          | Command                                  |
 |--------------|------------------------------------------|
+| <kbd>v</kbd> | Switch between Pitch and Spectrum.       |
 | <kbd>w</kbd> | Switch between gapped and dense bars.    |
 
-The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. See
+`pitchview` does the same as <kbd>v</kbd>; `pitchview pitch|spectrum` switches to one mode. Both
+commands can be bound to any key via `[keybindings]`. <kbd>w</kbd> applies to both modes.
+
+The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. The
+`[jukebox] spectrum_delay_ms` setting holds the spectrum back so it matches what you hear; unset,
+its default depends on the audio backend (500 ms for `alsa`, 575 ms for `rodio` and 25 ms for
+`pulseaudio`, all three measured on PipeWire; 100 ms otherwise; tune it on other setups). The
+default follows the backend ncspot started with: restart ncspot after changing `backend`. On
+PipeWire, the `alsa`, `pulseaudio` and `rodio` defaults keep the bars within about 35 ms of the
+sound, mostly a little early; the 100 ms default was not measured. A low-latency app (a call,
+a game) running at the same time makes `alsa` and `pulseaudio` play about 35 ms sooner, so the
+bars can then trail by up to about 10 ms on `alsa`; `rodio` does not shift. Seeing the picture
+slightly early is easier to accept than late, so tune by ear. See
 [Jukebox settings](#jukebox-settings).
 
 ### Vim-Like Commands
@@ -411,6 +430,7 @@ Possible configuration values are:
 | `[keybindings]`                 | Custom keybindings                                             | See [custom keybindings](#custom-keybindings)                                         |                     |
 | `[lyrics]`                      | Lyrics feature settings                                        | See [lyrics settings](#lyrics-settings)                                               |                     |
 | `[jukebox]`                     | Eternal Jukebox settings                                       | See [jukebox settings](#jukebox-settings)                                             |                     |
+| `[experimental]`                | Settings that may change or go away                            | See [experimental settings](#experimental-settings)                                   |                     |
 | `ap_port`                       | Set ap-port for librespot (for restrictive firewalls)          | `80`, `443`, `4070`                                                                   |                     |
 | `client_id`                     | Personal Spotify Web API client ID                             | 32 hex characters, see [personal client ID](#personal-web-api-client-id)              |                     |
 | `internal_api`                  | Use Spotify's internal API for metadata, Web API as fallback   | `true`, `false`                                                                       | `true`              |
@@ -920,6 +940,16 @@ graphics = true
 # Switch live with `w` in the Pitch view.
 pitch_bars = "gapped"
 
+# Spectrum mode of the Pitch view: hold the bars back by this many milliseconds so they
+# match what you hear (0 to 2000; values over 2000 are clamped to 2000 with a warning, and
+# a negative value is a configuration error). Without a delay the bars lead the sound by
+# roughly the size of the audio backend's buffer; this delay makes up for it. When unset,
+# the default depends on the audio backend ncspot uses: 500 for "alsa", 575 for "rodio",
+# 25 for "pulseaudio" and 100 for any other backend. The "alsa", "rodio" and "pulseaudio"
+# values were measured on PipeWire 1.6.11 and the 100 was not measured; on other setups tune
+# this by ear. Read at startup: restart ncspot to apply a change.
+# spectrum_delay_ms = 500
+
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
 # differ from global settings (false). Toggled in the per-song settings menu.
 # override_per_song = false
@@ -932,6 +962,18 @@ hits `loop_threshold`, skips it to break short loops. A future `loop_count_mode 
 Analysis comes from Spotify's internal client endpoint first; if that has no data for a track,
 the configurable eternalbox instance is tried (it only serves songs it has already analyzed).
 Tracks without analysis, such as local files and podcasts, cannot be jukeboxed.
+
+### Experimental Settings
+Settings under `[experimental]` are for trying things out. They may change or go away in a
+later version without notice.
+
+```toml
+[experimental]
+# Milliseconds between two updates of the spectrum on the Pitch screen (16 to 100; out of
+# range values are clamped with a warning, and a negative value is a configuration error).
+# Lower is smoother and costs more CPU. Read at startup: restart ncspot to apply a change.
+spectrum_tick_ms = 33
+```
 
 ## Authentication
 `ncspot` uses OAuth2 for authentication. When launched for the first time, a link will be generated

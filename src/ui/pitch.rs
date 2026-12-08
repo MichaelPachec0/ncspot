@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
+use cursive::Cursive;
 use cursive::event::{Event, EventResult};
 use cursive::theme::ColorStyle;
 use cursive::{Printer, Vec2, View};
 
+use crate::command::Command;
+use crate::commands::CommandResult;
 use crate::config::Config;
 use crate::jukebox::pitch::{PITCH_NAMES, PitchBars, bands, bar_cells, label_column};
 use crate::jukebox::pitch_feed::{PitchFeed, PitchState, PitchStatus};
+use crate::spectrum::PitchMode;
+use crate::spectrum::feed::SpectrumFeed;
 use crate::traits::ViewExt;
 use crate::ui::jukebox::JukeboxView;
 
@@ -14,19 +19,31 @@ use crate::ui::jukebox::JukeboxView;
 /// line for the info, one for the bars and one for the labels.
 const PITCH_MIN_W: usize = 35;
 const PITCH_MIN_H: usize = 3;
+/// The message both modes show when the area is under the minimum size.
+const TOO_SMALL: &str = "Too small for the pitch view.";
+/// Most spectrum bars drawn (two halves of at most 513 bars).
+const SPECTRUM_MAX_BARS: usize = 1026;
 
 /// The Pitch screen: the twelve pitch classes of the playing track as bars, with its tempo,
 /// key and time signature.
 pub struct PitchView {
     pitch: Arc<PitchFeed>,
+    spectrum: Arc<SpectrumFeed>,
+    /// What the screen shows; starts as the pitch analysis, `v` toggles it for the session.
+    mode: PitchMode,
     /// Bar layout; starts from config, `w` flips it for the session.
     bars: PitchBars,
 }
 
 impl PitchView {
-    pub fn new(pitch: Arc<PitchFeed>, cfg: &Config) -> Self {
+    pub fn new(pitch: Arc<PitchFeed>, spectrum: Arc<SpectrumFeed>, cfg: &Config) -> Self {
         let bars = PitchBars::from_config(&cfg.values().jukebox.clone().unwrap_or_default());
-        Self { pitch, bars }
+        Self {
+            pitch,
+            spectrum,
+            mode: PitchMode::Pitch,
+            bars,
+        }
     }
 }
 
@@ -35,7 +52,26 @@ impl View for PitchView {
     /// messages.
     fn draw(&self, printer: &Printer<'_, '_>) {
         let (w, h) = (printer.size.x, printer.size.y);
-        self.pitch.note_drawn(w);
+        // Too small shows only a message, so the feeds have nothing to update.
+        if self.mode == PitchMode::Spectrum {
+            if let Some(n) = spectrum_drawn_bars(self.bars, w, h) {
+                self.spectrum.note_drawn(n);
+            }
+            let lines = spectrum_lines(&self.spectrum.bars(), self.bars, w, h);
+            if lines.len() == 1 && lines[0] == TOO_SMALL {
+                JukeboxView::draw_status(printer, &lines[0]);
+                return;
+            }
+            printer.with_color(ColorStyle::primary(), |p| {
+                for (y, line) in lines.iter().enumerate() {
+                    p.print((0, y), line);
+                }
+            });
+            return;
+        }
+        if fits(w, h) {
+            self.pitch.note_drawn(w);
+        }
         let lines = pitch_lines(&self.pitch.state(), self.bars, w, h);
         if lines.len() == 1 {
             JukeboxView::draw_status(printer, &lines[0]);
@@ -61,6 +97,10 @@ impl View for PitchView {
                 self.bars = self.bars.toggled();
                 EventResult::Consumed(None)
             }
+            Event::Char('v') => {
+                self.mode = self.mode.toggled();
+                EventResult::Consumed(None)
+            }
             _ => EventResult::Ignored,
         }
     }
@@ -71,11 +111,25 @@ impl ViewExt for PitchView {
         "Pitch".to_string()
     }
 
+    fn on_command(&mut self, _s: &mut Cursive, cmd: &Command) -> Result<CommandResult, String> {
+        match cmd {
+            Command::PitchView(mode) => {
+                self.mode = mode.unwrap_or_else(|| self.mode.toggled());
+                Ok(CommandResult::Consumed(None))
+            }
+            _ => Ok(CommandResult::Ignored),
+        }
+    }
+
     #[cfg(feature = "harness")]
     fn harness_state(&self) -> Option<crate::harness::HarnessState> {
+        let state = match self.mode {
+            PitchMode::Pitch => pitch_harness_state(&self.pitch.state()),
+            PitchMode::Spectrum => spectrum_harness_state(&self.spectrum.bars()),
+        };
         Some(crate::harness::HarnessState {
             view: "pitch".into(),
-            state: Some(pitch_harness_state(&self.pitch.state()).to_string()),
+            state: Some(state.to_string()),
             tab: None,
             tabs: Vec::new(),
         })
@@ -86,8 +140,8 @@ impl ViewExt for PitchView {
 /// otherwise line 0 is the info, the last line holds the pitch labels and the lines between
 /// hold the bars, laid out as `layout` says.
 fn pitch_lines(state: &PitchState, layout: PitchBars, width: usize, height: usize) -> Vec<String> {
-    if width < PITCH_MIN_W || height < PITCH_MIN_H {
-        return vec!["Too small for the pitch view.".to_string()];
+    if !fits(width, height) {
+        return vec![TOO_SMALL.to_string()];
     }
     let message = match state.status {
         PitchStatus::NotPlaying => Some("Nothing is playing."),
@@ -108,13 +162,8 @@ fn pitch_lines(state: &PitchState, layout: PitchBars, width: usize, height: usiz
     let rows = height - 2;
     // The band drawn in each column (`None` for a gap or margin), the number of bands, and
     // the column of the first cell of band `i`.
-    let (n, offset, step) = match layout {
-        PitchBars::Dense => (width, 0, 1),
-        PitchBars::Gapped => {
-            let n = (width + 1) / 3;
-            (n, (width - (3 * n - 1)) / 2, 3)
-        }
-    };
+    let n = bar_count(layout, width);
+    let (offset, step) = bar_origin(layout, width, n);
     let band_at = |x: usize| -> Option<usize> {
         let x = x.checked_sub(offset)?;
         let (band, cell) = (x / step, x % step);
@@ -150,6 +199,85 @@ fn pitch_lines(state: &PitchState, layout: PitchBars, width: usize, height: usiz
             .to_string(),
     );
     lines
+}
+
+/// Whether a `width` x `height` area is big enough for either mode.
+fn fits(width: usize, height: usize) -> bool {
+    width >= PITCH_MIN_W && height >= PITCH_MIN_H
+}
+
+/// How many bars fit in `width` columns.
+fn bar_count(layout: PitchBars, width: usize) -> usize {
+    match layout {
+        PitchBars::Dense => width,
+        PitchBars::Gapped => (width + 1) / 3,
+    }
+}
+
+/// The first column and the column step of `n` bars centred in `width` columns.
+fn bar_origin(layout: PitchBars, width: usize, n: usize) -> (usize, usize) {
+    match layout {
+        PitchBars::Dense => ((width - n) / 2, 1),
+        PitchBars::Gapped => ((width - (3 * n - 1)) / 2, 3),
+    }
+}
+
+/// How many spectrum bars to draw: an even count, so both halves match.
+fn spectrum_bar_count(layout: PitchBars, width: usize) -> usize {
+    (bar_count(layout, width) & !1).min(SPECTRUM_MAX_BARS)
+}
+
+/// The bar count a spectrum draw of a `width` x `height` area reports to the feed; `None`
+/// when the area is too small, so a hidden or tiny view lets the feed park.
+fn spectrum_drawn_bars(layout: PitchBars, width: usize, height: usize) -> Option<usize> {
+    fits(width, height).then(|| spectrum_bar_count(layout, width))
+}
+
+/// The rows of the spectrum for a `width` x `height` area: every row holds bars, top row
+/// first. Bars made for another bar count draw flat (the feed catches up on its next tick)
+/// and a non-finite bar counts as 0.
+fn spectrum_lines(bars: &[f32], layout: PitchBars, width: usize, height: usize) -> Vec<String> {
+    if !fits(width, height) {
+        return vec![TOO_SMALL.to_string()];
+    }
+    let n = spectrum_bar_count(layout, width);
+    let (offset, step) = bar_origin(layout, width, n);
+    let bars = if bars.len() == n { bars } else { &[] };
+    let cells: Vec<Vec<char>> = (0..n)
+        .map(|i| {
+            let v = bars
+                .get(i)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+            bar_cells(v.clamp(0.0, 1.0), height)
+        })
+        .collect();
+    (0..height)
+        .rev()
+        .map(|r| {
+            let line: String = (0..width)
+                .map(|x| {
+                    let band = x.checked_sub(offset).and_then(|x| {
+                        let (band, cell) = (x / step, x % step);
+                        (band < n && cell < 2.min(step)).then_some(band)
+                    });
+                    band.map_or(' ', |band| cells[band][r])
+                })
+                .collect();
+            line.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// The state the harness reports for the Pitch view in spectrum mode.
+#[cfg(any(test, feature = "harness"))]
+fn spectrum_harness_state(bars: &[f32]) -> &'static str {
+    if bars.iter().any(|&b| b > 0.0) {
+        "spectrum_live"
+    } else {
+        "spectrum_silent"
+    }
 }
 
 /// The state the harness reports for the Pitch view.
@@ -289,5 +417,156 @@ mod pitch_tests {
         ] {
             assert_eq!(pitch_harness_state(&state(status, None, false)), name);
         }
+    }
+
+    #[test]
+    fn spectrum_lines_fill_every_row() {
+        let lines = spectrum_lines(&[1.0; 12], PitchBars::Gapped, 35, 4);
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|l| l.contains('\u{2588}')));
+    }
+
+    fn margins(line: &str, width: usize) -> (usize, usize) {
+        let chars: Vec<char> = line.chars().collect();
+        let first = chars.iter().position(|&c| c == '\u{2588}').unwrap();
+        let last = chars.iter().rposition(|&c| c == '\u{2588}').unwrap();
+        (first, width - 1 - last)
+    }
+
+    #[test]
+    fn spectrum_lines_odd_width_stays_centred() {
+        for width in [36usize, 38] {
+            let n = spectrum_bar_count(PitchBars::Gapped, width);
+            assert_eq!(n, 12);
+            let lines = spectrum_lines(&vec![1.0; n], PitchBars::Gapped, width, 4);
+            let (l, r) = margins(&lines[0], width);
+            assert!(l.abs_diff(r) <= 1, "{width}: {l} {r}");
+        }
+    }
+
+    #[test]
+    fn spectrum_lines_dense_uses_every_column_pair() {
+        let lines = spectrum_lines(&[1.0; 40], PitchBars::Dense, 40, 4);
+        assert_eq!(lines[0].chars().filter(|&c| c == '\u{2588}').count(), 40);
+    }
+
+    #[test]
+    fn spectrum_lines_too_small() {
+        let small = vec!["Too small for the pitch view.".to_string()];
+        assert_eq!(spectrum_lines(&[], PitchBars::Gapped, 34, 3), small);
+        assert_eq!(spectrum_lines(&[], PitchBars::Gapped, 35, 2), small);
+    }
+
+    #[test]
+    fn spectrum_lines_with_another_bar_count_draw_flat() {
+        // Bars made for another width would put the halves off centre: flat for a frame.
+        for bars in [
+            vec![1.0; 2],
+            vec![1.0; 38],
+            vec![1.0; 42],
+            vec![f32::NAN; 40],
+        ] {
+            let lines = spectrum_lines(&bars, PitchBars::Dense, 40, 3);
+            assert_eq!(lines.len(), 3);
+            assert!(
+                lines.iter().all(|l| l.is_empty()),
+                "{}: {lines:?}",
+                bars.len()
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_big_enough_area_fits() {
+        assert!(fits(35, 3));
+        assert!(!fits(34, 3));
+        assert!(!fits(35, 2));
+    }
+
+    #[test]
+    fn spectrum_bar_counts() {
+        assert_eq!(spectrum_bar_count(PitchBars::Dense, 41), 40);
+        assert_eq!(spectrum_bar_count(PitchBars::Dense, 5000), 1026);
+        assert_eq!(spectrum_bar_count(PitchBars::Gapped, 35), 12);
+    }
+
+    /// A Pitch view in spectrum mode over a real spectrum feed, and the tap that feed drives.
+    fn spectrum_view() -> (PitchView, Arc<crate::spectrum::SpectrumTap>) {
+        use crate::events::EventManager;
+        use crate::jukebox::analysis::test_support::manager_over;
+        use crate::library::Library;
+        use crate::queue::Queue;
+        use crate::spotify::Spotify;
+
+        let cfg = Config::new_for_test();
+        let ev = EventManager::new_for_test();
+        let spotify = Spotify::new_for_test(cfg.clone(), ev.clone());
+        let library = Library::new_for_test(ev.clone(), spotify.clone(), cfg.clone());
+        let queue = Arc::new(Queue::new(spotify.clone(), cfg.clone(), library));
+        let analysis = Arc::new(manager_over("pitch-view-draw", Vec::new()));
+        let pitch = PitchFeed::new(analysis, queue, ev.clone(), cfg.clone());
+        let tap = crate::spectrum::SpectrumTap::new();
+        let delay = std::time::Duration::from_millis(100);
+        let tick = std::time::Duration::from_millis(33);
+        let spectrum = SpectrumFeed::new(tap.clone(), spotify, ev, delay, tick);
+        let mut view = PitchView::new(pitch, spectrum, &cfg);
+        assert!(matches!(
+            view.on_event(Event::Char('v')),
+            EventResult::Consumed(_)
+        ));
+        (view, tap)
+    }
+
+    fn draw_at(view: &PitchView, size: Vec2) {
+        use cursive::buffer::PrintBuffer;
+        let theme = crate::theme::load(&None);
+        let mut buffer = PrintBuffer::new();
+        buffer.resize(size);
+        let buffer = parking_lot::RwLock::new(buffer);
+        view.draw(&Printer::new(size, &theme, &buffer));
+    }
+
+    #[test]
+    fn drawing_a_too_small_spectrum_does_not_wake_the_feed() {
+        let (view, tap) = spectrum_view();
+        let wait = |limit_ms: u64, cond: &dyn Fn() -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(limit_ms);
+            while std::time::Instant::now() < end && !cond() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cond()
+        };
+        // Too small, in both directions: the feed must stay parked with the tap off.
+        for _ in 0..10 {
+            draw_at(&view, Vec2::new(34, 5));
+            draw_at(&view, Vec2::new(80, 2));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        // The feed wakes only through note_drawn, so no report of a draw means it cannot have
+        // been woken, however late its thread runs: this holds on any machine load. The
+        // tap check is the end effect and is weaker on its own (a slow feed would pass it).
+        assert_eq!(view.spectrum.draws_noted(), 0);
+        assert!(!tap.is_active());
+        // A draw that fits does report, and wakes the feed. Redraw while waiting: a single
+        // draw can go stale if the feed thread is late.
+        assert!(wait(3000, &|| {
+            draw_at(&view, Vec2::new(80, 5));
+            tap.is_active()
+        }));
+        assert!(view.spectrum.draws_noted() > 0);
+    }
+
+    #[test]
+    fn a_too_small_spectrum_reports_no_draw() {
+        assert_eq!(spectrum_drawn_bars(PitchBars::Gapped, 35, 3), Some(12));
+        assert_eq!(spectrum_drawn_bars(PitchBars::Dense, 41, 3), Some(40));
+        assert_eq!(spectrum_drawn_bars(PitchBars::Gapped, 34, 3), None);
+        assert_eq!(spectrum_drawn_bars(PitchBars::Dense, 41, 2), None);
+    }
+
+    #[test]
+    fn spectrum_harness_state_names() {
+        assert_eq!(spectrum_harness_state(&[0.0, 0.0]), "spectrum_silent");
+        assert_eq!(spectrum_harness_state(&[0.0, 0.2]), "spectrum_live");
     }
 }

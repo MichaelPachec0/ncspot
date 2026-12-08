@@ -124,6 +124,7 @@ pub struct ConfigValues {
     pub proxy: Option<String>,
     pub lyrics: Option<LyricsConfig>,
     pub jukebox: Option<JukeboxConfig>,
+    pub experimental: Option<ExperimentalConfig>,
 }
 
 /// Per-area switches of the internal API. A missing key means on.
@@ -178,6 +179,13 @@ impl LyricsConfig {
     }
 }
 
+/// Experimental settings: they may change or go away in a later version.
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+pub struct ExperimentalConfig {
+    /// Milliseconds between two updates of the spectrum (default 33, 16 to 100).
+    pub spectrum_tick_ms: Option<u64>,
+}
+
 /// Configuration for the Eternal Jukebox feature.
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct JukeboxConfig {
@@ -203,6 +211,9 @@ pub struct JukeboxConfig {
     pub graphics_max_px: Option<usize>,
     /// Bars of the Pitch view: "gapped" (default) or "dense".
     pub pitch_bars: Option<String>,
+    /// Milliseconds the spectrum waits before showing audio, to match what is heard
+    /// (default 100, 0 to 2000).
+    pub spectrum_delay_ms: Option<u64>,
     // Anti-loop.
     pub break_loops: Option<bool>,
     pub loop_threshold: Option<usize>,

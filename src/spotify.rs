@@ -32,6 +32,7 @@ use crate::model::playable::Playable;
 #[cfg(feature = "mpris")]
 use crate::mpris::{MprisCommand, MprisManager};
 use crate::session_slot::SessionSlot;
+use crate::spectrum::{SpectrumTap, TapSink};
 use crate::spotify_api::WebApi;
 use crate::spotify_worker::{Worker, WorkerCommand, WorkerEnd};
 use crate::traits::ListItem;
@@ -206,6 +207,8 @@ pub struct Spotify {
     slot: SessionSlot<Session>,
     /// Caps how often a failing worker is restarted.
     budget: Arc<parking_lot::Mutex<RestartBudget>>,
+    /// Copies of the played samples for the spectrum view; kept across worker restarts.
+    spectrum_tap: Arc<SpectrumTap>,
 }
 
 /// The credentials a worker restart uses. A browser login's access token expires after about
@@ -259,6 +262,7 @@ impl Spotify {
             slot: SessionSlot::new(session.clone()),
             session,
             budget: Default::default(),
+            spectrum_tap: SpectrumTap::new(),
         };
         spotify.api.set_session(spotify.session.clone());
         let persist_cfg = cfg.clone();
@@ -318,6 +322,7 @@ impl Spotify {
             slot: SessionSlot::new(session.clone()),
             session,
             budget: Default::default(),
+            spectrum_tap: SpectrumTap::new(),
         }
     }
 
@@ -354,8 +359,14 @@ impl Spotify {
             slot,
             own,
             self.budget.clone(),
+            self.spectrum_tap.clone(),
         ));
         Ok(())
+    }
+
+    /// The tap that collects the played samples for the spectrum view.
+    pub fn spectrum_tap(&self) -> Arc<SpectrumTap> {
+        self.spectrum_tap.clone()
     }
 
     /// Generate the librespot [SessionConfig] used when creating a [Session].
@@ -423,24 +434,39 @@ impl Spotify {
         session.connect(credentials, true).await.map(|_| session)
     }
 
-    /// Create and initialize the requested audio backend.
-    ///
-    /// With several backends compiled in and none configured, librespot's own order decides:
-    /// ALSA comes before PulseAudio.
-    fn init_backend(desired_backend: Option<String>) -> Result<SinkBuilder, Box<dyn Error>> {
-        let backend = if let Some(name) = desired_backend {
+    /// Pick the audio backend: the named one, else librespot's first.
+    fn select_backend(
+        desired_backend: Option<&str>,
+    ) -> Result<&'static (&'static str, SinkBuilder), Box<dyn Error>> {
+        if let Some(name) = desired_backend {
             audio_backend::BACKENDS
                 .iter()
                 .find(|backend| name == backend.0)
-                .ok_or(format!(
-                    r#"configured audio backend "{name}" can't be found"#
-                ))?
+                .ok_or_else(|| {
+                    format!(r#"configured audio backend "{name}" can't be found"#).into()
+                })
         } else {
             audio_backend::BACKENDS
                 .first()
-                .ok_or("no available audio backends found")?
-        };
+                .ok_or_else(|| "no available audio backends found".into())
+        }
+    }
 
+    /// The audio backend the configuration selects now, chosen the same way as `init_backend`;
+    /// after a `:reload` of `backend` it can differ from the running worker's. Empty if the
+    /// configured name is unknown.
+    pub fn backend_name(&self) -> &'static str {
+        Self::select_backend(self.cfg.values().backend.as_deref())
+            .map(|b| b.0)
+            .unwrap_or("")
+    }
+
+    /// Create and initialize the requested audio backend.
+    ///
+    /// With several backends compiled in and none configured, librespot's own order decides:
+    /// rodio, then alsa, then portaudio, then pulseaudio (only those compiled in).
+    fn init_backend(desired_backend: Option<String>) -> Result<SinkBuilder, Box<dyn Error>> {
+        let backend = Self::select_backend(desired_backend.as_deref())?;
         let backend_name = backend.0;
 
         info!("Initializing audio backend {backend_name}");
@@ -477,6 +503,7 @@ impl Spotify {
         slot: SessionSlot<Session>,
         own: mpsc::WeakUnboundedSender<WorkerCommand>,
         budget: Arc<parking_lot::Mutex<RestartBudget>>,
+        spectrum_tap: Arc<SpectrumTap>,
     ) {
         let body = async {
             // One guard, dropped before the config is built: a second read of the same lock
@@ -555,7 +582,11 @@ impl Spotify {
                 player_config,
                 session.clone(),
                 mixer.get_soft_volume(),
-                move || (backend)(backend_cfg.values().backend_device.clone(), audio_format),
+                move || {
+                    let inner =
+                        (backend)(backend_cfg.values().backend_device.clone(), audio_format);
+                    Box::new(TapSink::new(inner, spectrum_tap.clone()))
+                },
             );
             let player_events = player.get_player_event_channel();
 
@@ -1103,6 +1134,33 @@ mod tests {
         let spotify = Spotify::new_for_test(cfg, EventManager::new_for_test());
         assert!(spotify.start_worker(None).is_err());
         assert!(spotify.channel.read().is_none());
+    }
+
+    #[test]
+    fn backend_name_follows_the_configuration() {
+        let with = |backend: Option<&str>| {
+            let cfg = config::Config::new_for_test_with_values(config::ConfigValues {
+                backend: backend.map(String::from),
+                ..Default::default()
+            });
+            Spotify::new_for_test(cfg, EventManager::new_for_test())
+        };
+        // "pipe" is always compiled into librespot.
+        assert_eq!(with(Some("pipe")).backend_name(), "pipe");
+        assert_eq!(
+            with(None).backend_name(),
+            librespot_playback::audio_backend::BACKENDS[0].0
+        );
+        // "subprocess" is always compiled in too, so this fails an "always pipe" mutant even
+        // when no audio feature is built (where BACKENDS[0] is "pipe").
+        assert_eq!(with(Some("subprocess")).backend_name(), "subprocess");
+        assert_eq!(with(Some("no-such-backend")).backend_name(), "");
+        // Names match whole and case-sensitively, as librespot's own lookup does.
+        assert_eq!(with(Some("pipewire")).backend_name(), "");
+        assert_eq!(with(Some("PIPE")).backend_name(), "");
+        // A strict prefix of a backend name, and the empty name, match nothing either.
+        assert_eq!(with(Some("pip")).backend_name(), "");
+        assert_eq!(with(Some("")).backend_name(), "");
     }
 
     #[test]

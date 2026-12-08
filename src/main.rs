@@ -49,6 +49,7 @@ mod search_api;
 mod serialization;
 mod session_slot;
 mod sharing;
+mod spectrum;
 mod spotify;
 mod spotify_api;
 mod spotify_url;

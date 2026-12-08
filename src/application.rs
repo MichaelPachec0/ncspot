@@ -246,6 +246,23 @@ impl Application {
             event_manager.clone(),
             configuration.clone(),
         );
+        let spectrum_feed = crate::spectrum::feed::SpectrumFeed::new(
+            spotify.spectrum_tap(),
+            spotify.clone(),
+            event_manager.clone(),
+            // Read once at startup: a `:reload` of `backend` does not change this delay.
+            crate::spectrum::spectrum_delay(
+                &configuration.values().jukebox.clone().unwrap_or_default(),
+                spotify.backend_name(),
+            ),
+            crate::spectrum::spectrum_tick(
+                &configuration
+                    .values()
+                    .experimental
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+        );
         let jukebox = crate::jukebox::Jukebox::new(
             queue.clone(),
             jukebox_analysis,
@@ -308,7 +325,7 @@ impl Application {
 
         let jukeboxview =
             ui::jukebox::JukeboxView::new(jukebox.clone(), queue.clone(), configuration.clone());
-        let pitchview = ui::pitch::PitchView::new(pitch_feed, &configuration);
+        let pitchview = ui::pitch::PitchView::new(pitch_feed, spectrum_feed, &configuration);
 
         let status = ui::statusbar::StatusBar::new(
             queue.clone(),

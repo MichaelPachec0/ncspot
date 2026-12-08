@@ -18,6 +18,7 @@ members = [
     ".",
     "xtask"
 ]
+exclude = ["vendor/cavacore"]
 
 [workspace.package]
 authors = ["Henrik Friedrichsen <henrik@affekt.org>"]
@@ -48,6 +49,7 @@ codegen-units = 16
 [dependencies]
 anyhow = "1"
 protobuf = "3.7"
+cavacore = { path = "vendor/cavacore", version = "2.0.2" }
 chrono = "0.4"
 clap = "4.6.1"
 arboard = {version = "3.6", optional = true}
