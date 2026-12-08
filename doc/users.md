@@ -86,7 +86,8 @@ One-shot, toggle and menu commands (e.g. <kbd>O</kbd>, <kbd>A</kbd>,
 | <kbd>F1</kbd>     | Queue (See [specific commands](#queue)).                                      |
 | <kbd>F2</kbd>     | Search.                                                                       |
 | <kbd>F3</kbd>     | Library (See [specific commands](#library)).                                  |
-| <kbd>F8</kbd>     | Album Art (if built with the `cover` feature).                                |
+| <kbd>F7</kbd>     | Album Art (if built with the `cover` feature).                                |
+| <kbd>F8</kbd>     | Pitch (See [specific commands](#pitch)).                                      |
 | <kbd>F9</kbd>     | Lyrics (See [specific commands](#lyrics)).                                    |
 | <kbd>F10</kbd>    | Jukebox (See [specific commands](#jukebox)).                                  |
 | <kbd>/</kbd>      | Open a Vim-like search bar (See [specific commands](#vim-like-search-bar)).   |
@@ -221,7 +222,8 @@ beats. Toggle it from anywhere with `:jukeboxtoggle`, and open the visualizer wi
 | <kbd>s</kbd>                 | Open the per-song jukebox settings menu.                      |
 
 The underlying commands (`jukeboxtoggle`, `jukeboxview`, `jukeboxbounce`, `jukeboxseek`,
-`jukeboxsettings`, `jukeboxgraphics`, `jukeboxsongsettings`) can be bound to any key via `[keybindings]`. Analysis is
+`jukeboxsettings`, `jukeboxgraphics`, `jukeboxsongsettings`) can be bound to any key via `[keybindings]`.
+`jukeboxview` cycles the layout; `jukeboxview linear|radial|split` switches to one. Analysis is
 fetched from Spotify's internal client endpoint, with a configurable eternalbox.dev fallback;
 tracks without analysis (local files, podcasts) cannot be jukeboxed. See
 [Jukebox settings](#jukebox-settings).
@@ -239,6 +241,18 @@ Press <kbd>s</kbd> or run `:jukeboxsongsettings` to open the per-song settings m
 lets you save dial overrides for the current track (as a full snapshot or a diff from the
 global settings). In the Split view the dial read-out marks per-song overrides with `▸` and
 global-but-changed dials with `·`.
+
+### Pitch
+The Pitch screen shows the twelve pitch classes of the current track as bars, with the tempo,
+key and time signature of the current section. Open it with <kbd>F8</kbd> or `:focus pitch`.
+It is text only and works with the jukebox on or off.
+
+| Key          | Command                                  |
+|--------------|------------------------------------------|
+| <kbd>w</kbd> | Switch between gapped and dense bars.    |
+
+The bars start as `[jukebox] pitch_bars` says: `"gapped"` (the default) or `"dense"`. See
+[Jukebox settings](#jukebox-settings).
 
 ### Vim-Like Commands
 You can open a Vim-style command prompt using <kbd>:</kbd>,
@@ -739,7 +753,7 @@ body = "%artists"
 
 ### Cover Drawing
 When compiled with the `cover` feature, `ncspot` can draw the album art of the
-current track in a dedicated view (`:focus cover` or <kbd>F8</kbd> by default)
+current track in a dedicated view (`:focus cover` or <kbd>F7</kbd> by default)
 using terminal image protocols supported by your terminal, such as Kitty,
 iTerm2, or Sixel. If no supported graphics protocol is detected, `ncspot`
 falls back to colored terminal blocks.
@@ -900,6 +914,11 @@ graphics = true
 # iTerm2 caps to 1280. Set it to also cap kitty (lower if input ever feels laggy), or to
 # raise the sixel/iTerm2 cap.
 # graphics_max_px = 1280
+
+# Bars of the Pitch view: "gapped" (two cells wide with a one-cell gap, centred) or
+# "dense" (one bar per column across the full width). Unknown values mean "gapped".
+# Switch live with `w` in the Pitch view.
+pitch_bars = "gapped"
 
 # When saving per-song settings, store the full dial snapshot (true) or only dials that
 # differ from global settings (false). Toggled in the per-song settings menu.

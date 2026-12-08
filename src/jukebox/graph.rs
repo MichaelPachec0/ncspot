@@ -419,6 +419,7 @@ mod tests {
             tatums: vec![],
             sections: vec![],
             segments,
+            ..Default::default()
         }
     }
 

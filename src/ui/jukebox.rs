@@ -193,7 +193,8 @@ impl JukeboxView {
         )
     }
 
-    fn draw_status(printer: &Printer, msg: &str) {
+    /// Print `msg` centred in the view; the Pitch view uses it too.
+    pub fn draw_status(printer: &Printer, msg: &str) {
         let y = printer.size.y / 2;
         let x = printer.size.x.saturating_sub(msg.len()) / 2;
         printer.print((x, y), msg);
@@ -585,15 +586,19 @@ impl JukeboxView {
         });
     }
 
+    /// Bring the image on the terminal up to date with the last draw. True when it cleared
+    /// the cells of an old image (sixel or iTerm) that is no longer wanted: the caller then
+    /// redraws the screen, since those cells are blank until cursive draws them again.
     #[cfg(feature = "jukebox-graphics")]
-    pub fn render_to_terminal(&self) {
+    pub fn render_to_terminal(&self) -> bool {
         use std::sync::atomic::Ordering;
 
         let desired = self.desired.read().clone();
         let mut rendered = self.rendered.write();
         if *rendered == desired {
-            return;
+            return false;
         }
+        let mut cleared = false;
 
         let kitty = crate::ui::image_render::can_use_kitty_graphics();
         // viuer (sixel/iTerm) draws an opaque image over the previous one, so it only needs a
@@ -610,7 +615,7 @@ impl JukeboxView {
                 {
                     let mut last = self.last_blit.lock();
                     if last.elapsed().as_millis() < MIN_BLIT_INTERVAL_MS {
-                        return;
+                        return false;
                     }
                     *last = std::time::Instant::now();
                 }
@@ -707,10 +712,12 @@ impl JukeboxView {
                     crate::ui::image_render::delete_kitty_image(JUKEBOX_KITTY_ID);
                 } else if let Some(old) = rendered.as_ref() {
                     crate::ui::image_render::clear_terminal_area(old.offset, old.size);
+                    cleared = true;
                 }
             }
         }
         *rendered = desired;
+        cleared
     }
 }
 
@@ -928,10 +935,25 @@ impl ViewExt for JukeboxView {
         }
     }
 
+    #[cfg(feature = "harness")]
+    fn harness_state(&self) -> Option<crate::harness::HarnessState> {
+        Some(crate::harness::HarnessState {
+            view: "jukebox".into(),
+            state: None,
+            tab: None,
+            tabs: Vec::new(),
+        })
+    }
+
     fn on_command(&mut self, s: &mut Cursive, cmd: &Command) -> Result<CommandResult, String> {
         match cmd {
-            Command::JukeboxViewCycle => {
-                self.jukebox.cycle_view_mode();
+            Command::JukeboxView(mode) => {
+                match mode {
+                    Some(mode) => self.jukebox.set_view_mode(*mode),
+                    None => {
+                        self.jukebox.cycle_view_mode();
+                    }
+                }
                 Ok(CommandResult::Consumed(None))
             }
             Command::JukeboxBounce => {

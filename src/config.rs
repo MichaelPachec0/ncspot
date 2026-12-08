@@ -201,6 +201,8 @@ pub struct JukeboxConfig {
     pub branch_layouts: Option<Vec<String>>,
     pub graphics: Option<bool>,
     pub graphics_max_px: Option<usize>,
+    /// Bars of the Pitch view: "gapped" (default) or "dense".
+    pub pitch_bars: Option<String>,
     // Anti-loop.
     pub break_loops: Option<bool>,
     pub loop_threshold: Option<usize>,

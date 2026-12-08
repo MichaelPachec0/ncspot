@@ -2,6 +2,8 @@ pub mod analysis;
 pub mod driver;
 pub mod graph;
 pub mod model;
+pub mod pitch;
+pub mod pitch_feed;
 pub mod remixer;
 #[cfg(feature = "jukebox-graphics")]
 pub mod render;
@@ -34,16 +36,29 @@ const ANALYSIS_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_ANALYSIS_RETRIES: u32 = 3;
 
 /// When to look up the analysis of the current track again after a failed lookup.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct AnalysisRetry {
     attempts: u32,
     at: Option<Instant>,
+    /// The delay before the first retry; `ANALYSIS_RETRY_DELAY` except in tests.
+    delay: Duration,
+}
+
+impl Default for AnalysisRetry {
+    fn default() -> Self {
+        Self {
+            attempts: 0,
+            at: None,
+            delay: ANALYSIS_RETRY_DELAY,
+        }
+    }
 }
 
 impl AnalysisRetry {
-    /// Start over, for a new track.
+    /// Start over, for a new track. The delay is kept.
     fn reset(&mut self) {
-        *self = Self::default();
+        self.attempts = 0;
+        self.at = None;
     }
 
     /// Record a failed lookup at `now` and schedule the next one. False once the retries are
@@ -54,7 +69,7 @@ impl AnalysisRetry {
             return false;
         }
         self.attempts += 1;
-        self.at = Some(now + ANALYSIS_RETRY_DELAY * self.attempts);
+        self.at = Some(now + self.delay * self.attempts);
         true
     }
 
@@ -68,7 +83,7 @@ impl AnalysisRetry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViewMode {
     Linear,
     Radial,
@@ -76,6 +91,21 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Split];
+
+    /// The name `:jukeboxview <name>` takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Radial => "radial",
+            Self::Split => "split",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Linear => Self::Radial,
@@ -217,6 +247,9 @@ impl Jukebox {
         let mut g = self.inner.view_mode.write();
         *g = g.next();
         *g
+    }
+    pub fn set_view_mode(&self, mode: ViewMode) {
+        *self.inner.view_mode.write() = mode;
     }
     /// Tell the driver the jukebox view is on screen and wants redraws as the song advances.
     pub fn mark_view_drawn(&self) {

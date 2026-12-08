@@ -1,3 +1,4 @@
+use crate::jukebox::ViewMode;
 use crate::queue::RepeatSetting;
 use crate::spotify_url::SpotifyUrl;
 use std::collections::HashMap;
@@ -362,7 +363,8 @@ pub enum Command {
     LyricsCopyAll,
     LyricsSeek,
     JukeboxToggle,
-    JukeboxViewCycle,
+    /// Switch the jukebox view to a mode, or cycle to the next one with `None`.
+    JukeboxView(Option<ViewMode>),
     JukeboxBounce,
     JukeboxSeekToBeat,
     JukeboxSettings,
@@ -384,6 +386,7 @@ impl fmt::Display for Command {
                 Some(mode) => vec![mode.to_string()],
                 None => vec![],
             },
+            Self::JukeboxView(mode) => mode.iter().map(|m| m.name().to_string()).collect(),
             Self::Shuffle(on) => match on {
                 Some(b) => vec![(if *b { "on" } else { "off" }).into()],
                 None => vec![],
@@ -513,7 +516,6 @@ impl fmt::Display for Command {
             | Self::LyricsCopyAll
             | Self::LyricsSeek
             | Self::JukeboxToggle
-            | Self::JukeboxViewCycle
             | Self::JukeboxBounce
             | Self::JukeboxSeekToBeat
             | Self::JukeboxSettings
@@ -591,7 +593,7 @@ impl Command {
             Self::LyricsCopyAll => LYRICS_COPY_ALL_CMD,
             Self::LyricsSeek => LYRICS_SEEK_CMD,
             Self::JukeboxToggle => JUKEBOX_TOGGLE_CMD,
-            Self::JukeboxViewCycle => JUKEBOX_VIEW_CMD,
+            Self::JukeboxView(_) => JUKEBOX_VIEW_CMD,
             Self::JukeboxBounce => JUKEBOX_BOUNCE_CMD,
             Self::JukeboxSeekToBeat => JUKEBOX_SEEK_CMD,
             Self::JukeboxSettings => JUKEBOX_SETTINGS_CMD,
@@ -1203,7 +1205,19 @@ pub fn parse(input: &str) -> Result<Vec<Command>, CommandParseError> {
                 LYRICS_COPY_ALL_CMD => Command::LyricsCopyAll,
                 LYRICS_SEEK_CMD => Command::LyricsSeek,
                 JUKEBOX_TOGGLE_CMD => Command::JukeboxToggle,
-                JUKEBOX_VIEW_CMD => Command::JukeboxViewCycle,
+                JUKEBOX_VIEW_CMD => match args.first().copied() {
+                    None => Command::JukeboxView(None),
+                    Some(arg) => match ViewMode::from_name(arg) {
+                        Some(mode) => Command::JukeboxView(Some(mode)),
+                        None => {
+                            return Err(E::BadEnumArg {
+                                arg: arg.into(),
+                                accept: ViewMode::ALL.iter().map(|m| m.name().into()).collect(),
+                                optional: true,
+                            });
+                        }
+                    },
+                },
                 JUKEBOX_BOUNCE_CMD => Command::JukeboxBounce,
                 JUKEBOX_SEEK_CMD => Command::JukeboxSeekToBeat,
                 JUKEBOX_SETTINGS_CMD => Command::JukeboxSettings,
@@ -1560,6 +1574,31 @@ mod tests {
             Ok([Command::Unpin])
         ));
         assert!(!pin[0].accepts_count() && !unpin[0].accepts_count());
+    }
+
+    #[test]
+    fn parses_jukeboxview_with_and_without_a_mode() {
+        use crate::jukebox::ViewMode;
+        let cycle = parse("jukeboxview").unwrap();
+        assert!(matches!(cycle.as_slice(), [Command::JukeboxView(None)]));
+        assert_eq!(cycle[0].to_string(), "jukeboxview");
+        for (name, mode) in [
+            ("linear", ViewMode::Linear),
+            ("radial", ViewMode::Radial),
+            ("split", ViewMode::Split),
+        ] {
+            let set = parse(&format!("jukeboxview {name}")).unwrap();
+            assert!(matches!(set.as_slice(), [Command::JukeboxView(Some(m))] if *m == mode));
+            assert_eq!(set[0].to_string(), format!("jukeboxview {name}"));
+        }
+        for bad in ["bars", "pitch"] {
+            match parse(&format!("jukeboxview {bad}")) {
+                Err(CommandParseError::BadEnumArg { accept, .. }) => {
+                    assert_eq!(accept, ["linear", "radial", "split"]);
+                }
+                other => panic!("jukeboxview {bad}: {other:?}"),
+            }
+        }
     }
 
     #[test]

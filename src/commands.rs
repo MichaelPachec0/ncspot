@@ -60,7 +60,7 @@ macro_rules! unsupported_commands {
             | Command::LyricsCopyLine
             | Command::LyricsCopyAll
             | Command::LyricsSeek
-            | Command::JukeboxViewCycle
+            | Command::JukeboxView(_)
             | Command::JukeboxBounce
             | Command::JukeboxSeekToBeat
             | Command::JukeboxSettings
@@ -797,7 +797,8 @@ impl CommandManager {
         kb.insert("F2".into(), vec![Command::Focus("search".into())]);
         kb.insert("F3".into(), vec![Command::Focus("library".into())]);
         #[cfg(feature = "cover")]
-        kb.insert("F8".into(), vec![Command::Focus("cover".into())]);
+        kb.insert("F7".into(), vec![Command::Focus("cover".into())]);
+        kb.insert("F8".into(), vec![Command::Focus("pitch".into())]);
         kb.insert("F9".into(), vec![Command::Focus("lyrics".into())]);
         kb.insert("F10".into(), vec![Command::Focus("jukebox".into())]);
         kb.insert("?".into(), vec![Command::Help]);
@@ -1005,6 +1006,21 @@ mod tests {
     use crate::command::Command;
 
     #[test]
+    fn f8_opens_the_pitch_screen() {
+        let kb = CommandManager::default_keybindings();
+        assert!(!kb.contains_key("F11"));
+        #[cfg(feature = "cover")]
+        assert!(matches!(
+            kb.get("F7").map(Vec::as_slice),
+            Some([Command::Focus(screen)]) if screen == "cover"
+        ));
+        assert!(matches!(
+            kb.get("F8").map(Vec::as_slice),
+            Some([Command::Focus(screen)]) if screen == "pitch"
+        ));
+    }
+
+    #[test]
     fn shift_v_and_alt_v_are_bound_by_default() {
         let kb = CommandManager::default_keybindings();
         assert!(matches!(
@@ -1190,7 +1206,7 @@ mod tests {
             Command::LyricsCopyLine,
             Command::LyricsCopyAll,
             Command::LyricsSeek,
-            Command::JukeboxViewCycle,
+            Command::JukeboxView(None),
             Command::JukeboxBounce,
             Command::JukeboxSeekToBeat,
             Command::JukeboxSettings,
